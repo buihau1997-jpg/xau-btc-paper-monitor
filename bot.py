@@ -1,8 +1,7 @@
-
 import os
 import json
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import requests
@@ -19,13 +18,19 @@ SYMBOLS = {
     "BTCUSD": "BITCOIN BTC/USD"
 }
 
+# Đủ 5 khung thời gian
 TIMEFRAMES = {
+    "5m": "M5",
+    "30m": "M30",
     "1h": "H1",
     "4h": "H4",
     "1d": "D1"
 }
 
+# Giới hạn theo tài liệu BiQuote
 LIMITS = {
+    "5m": 288,
+    "30m": 192,
     "1h": 168,
     "4h": 180,
     "1d": 500
@@ -34,6 +39,9 @@ LIMITS = {
 STATE_FILE = Path("state.json")
 VN = ZoneInfo("Asia/Ho_Chi_Minh")
 TIMEOUT = 25
+
+# Quá 5 phút thì không coi là dữ liệu giá mới
+MAX_QUOTE_AGE = 300
 
 
 # =====================================
@@ -46,16 +54,35 @@ def current_vn_time():
     ) + " (VN)"
 
 
+def parse_utc(value):
+    if not value:
+        return None
+
+    try:
+        dt = pd.to_datetime(
+            value,
+            utc=True,
+            errors="coerce"
+        )
+
+        if pd.isna(dt):
+            return None
+
+        return dt.to_pydatetime()
+
+    except Exception:
+        return None
+
+
 def fmt_time(value):
-    if pd.isna(value):
+    dt = parse_utc(value)
+
+    if dt is None:
         return "Không xác định"
 
-    return (
-        value.to_pydatetime()
-        .astimezone(VN)
-        .strftime("%d/%m/%Y %H:%M")
-        + " (VN)"
-    )
+    return dt.astimezone(VN).strftime(
+        "%d/%m/%Y %H:%M:%S"
+    ) + " (VN)"
 
 
 # =====================================
@@ -104,7 +131,124 @@ def save_state(state):
 
 
 # =====================================
-# LAY DU LIEU
+# LAY GIA MOI NHAT
+# =====================================
+
+def get_latest_tick(symbol):
+
+    url = f"{BASE}/{symbol}"
+
+    response = requests.get(
+        url,
+        params={"allowStale": "true"},
+        timeout=TIMEOUT
+    )
+
+    response.raise_for_status()
+
+    tick = response.json()
+
+    if not isinstance(tick, dict):
+        raise RuntimeError(
+            "API không trả về dữ liệu giá hợp lệ."
+        )
+
+    mid = pd.to_numeric(
+        tick.get("mid"),
+        errors="coerce"
+    )
+
+    if pd.isna(mid):
+        raise RuntimeError(
+            f"Không có giá mid của {symbol}."
+        )
+
+    timestamp = (
+        tick.get("timestamp")
+        or tick.get("lastQuoteAt")
+    )
+
+    quote_time = parse_utc(timestamp)
+
+    if quote_time is not None:
+        age_seconds = max(
+            0,
+            (
+                datetime.now(timezone.utc)
+                - quote_time
+            ).total_seconds()
+        )
+    else:
+        age_seconds = tick.get("quoteAgeSeconds")
+
+    if age_seconds is not None:
+        try:
+            age_seconds = float(age_seconds)
+        except (TypeError, ValueError):
+            age_seconds = None
+
+    stale_value = tick.get("stale", False)
+
+    if isinstance(stale_value, str):
+        stale_value = stale_value.lower() in (
+            "true", "1", "yes"
+        )
+
+    market_state = str(
+        tick.get("marketState", "unknown")
+    ).lower()
+
+    if market_state == "closed":
+        quote_status = "THỊ TRƯỜNG ĐÓNG CỬA - GIÁ CUỐI"
+
+    elif stale_value or (
+        age_seconds is not None
+        and age_seconds > MAX_QUOTE_AGE
+    ):
+        quote_status = "CẢNH BÁO: DỮ LIỆU GIÁ ĐÃ CŨ"
+
+    elif age_seconds is None:
+        quote_status = "CHƯA XÁC MINH ĐƯỢC ĐỘ MỚI"
+
+    else:
+        quote_status = "DỮ LIỆU GIÁ MỚI"
+
+    return {
+        "mid": float(mid),
+        "bid": tick.get("bid"),
+        "ask": tick.get("ask"),
+        "timestamp": timestamp,
+        "age_seconds": age_seconds,
+        "market_state": market_state,
+        "status": quote_status,
+        "source": tick.get("source", "BiQuote API")
+    }
+
+
+def make_live_price_report(symbol, tick):
+
+    age = tick["age_seconds"]
+
+    if age is None:
+        age_text = "Không xác định"
+    else:
+        age_text = f"{age:.0f} giây"
+
+    return (
+        f"💹 GIÁ THỊ TRƯỜNG TẠI LÚC LẤY DỮ LIỆU\n"
+        f"Giá {symbol}: {tick['mid']:,.2f}\n"
+        f"Bid: {tick['bid']}\n"
+        f"Ask: {tick['ask']}\n"
+        f"Thời gian dữ liệu giá: "
+        f"{fmt_time(tick['timestamp'])}\n"
+        f"Tuổi dữ liệu: {age_text}\n"
+        f"Trạng thái: {tick['status']}\n"
+        f"Nguồn: {tick['source']}"
+    )
+
+
+# =====================================
+# LAY DU LIEU NEN
 # =====================================
 
 def get_bars(symbol, interval, limit):
@@ -202,7 +346,6 @@ def add_indicators(df):
     d = df.copy()
     close = d["close"]
 
-    # EMA20 va EMA50
     d["ema20"] = close.ewm(
         span=20,
         adjust=False
@@ -388,10 +531,10 @@ def fmt_price(value):
 def rsi_description(value):
 
     if value >= 70:
-        return "Động lượng cao, cần chú ý quá mua"
+        return "Động lượng cao, cần chú ý vùng quá mua"
 
     if value <= 30:
-        return "Động lượng thấp, cần chú ý quá bán"
+        return "Động lượng thấp, cần chú ý vùng quá bán"
 
     if value > 50:
         return "Động lượng nghiêng tăng"
@@ -432,8 +575,9 @@ def make_timeframe_report(
     return (
         f"📍 KHUNG {tf_name}\n"
         f"Trạng thái: {bias}\n"
-        f"Giá đóng: {fmt_price(row['close'])}\n"
-        f"Thời gian nến: {fmt_time(row['openTime'])}\n\n"
+        f"Giá đóng nến: {fmt_price(row['close'])}\n"
+        f"Thời gian mở nến tham chiếu: "
+        f"{fmt_time(row['openTime'])}\n\n"
 
         f"EMA20: {fmt_price(row['ema20'])}\n"
         f"EMA50: {fmt_price(row['ema50'])}\n"
@@ -446,8 +590,8 @@ def make_timeframe_report(
         f"  {macd_description(row)}\n"
 
         f"ATR14: {fmt_price(row['atr'])}\n"
-        f"Hỗ trợ: {fmt_price(row['support'])}\n"
-        f"Kháng cự: {fmt_price(row['resistance'])}\n\n"
+        f"Hỗ trợ tham khảo: {fmt_price(row['support'])}\n"
+        f"Kháng cự tham khảo: {fmt_price(row['resistance'])}\n\n"
 
         f"Lý do phân loại:\n"
         f"{reason_text}"
@@ -455,24 +599,26 @@ def make_timeframe_report(
 
 
 # =====================================
-# TONG HOP BA KHUNG
+# TONG HOP NAM KHUNG
 # =====================================
 
 def make_consensus(results):
 
+    intervals = list(TIMEFRAMES.keys())
+
     statuses = [
         results[x][1]
-        for x in ("1h", "4h", "1d")
+        for x in intervals
     ]
 
     up_count = statuses.count("TĂNG")
     down_count = statuses.count("GIẢM")
     neutral_count = statuses.count("TRUNG LẬP")
 
-    if up_count == 3:
+    if up_count == len(intervals):
         status = "ĐỒNG THUẬN TĂNG"
 
-    elif down_count == 3:
+    elif down_count == len(intervals):
         status = "ĐỒNG THUẬN GIẢM"
 
     elif up_count > down_count:
@@ -484,15 +630,18 @@ def make_consensus(results):
     else:
         status = "CHƯA ĐỒNG THUẬN"
 
-    return (
-        f"📊 TỔNG HỢP BA KHUNG\n"
-        f"H1: {statuses[0]}\n"
-        f"H4: {statuses[1]}\n"
-        f"D1: {statuses[2]}\n\n"
+    detail = "\n".join(
+        f"{TIMEFRAMES[x]}: {results[x][1]}"
+        for x in intervals
+    )
 
-        f"Số khung nghiêng tăng: {up_count}/3\n"
-        f"Số khung nghiêng giảm: {down_count}/3\n"
-        f"Số khung trung lập: {neutral_count}/3\n\n"
+    return (
+        f"📊 TỔNG HỢP NĂM KHUNG\n"
+        f"{detail}\n\n"
+
+        f"Số khung nghiêng tăng: {up_count}/5\n"
+        f"Số khung nghiêng giảm: {down_count}/5\n"
+        f"Số khung trung lập: {neutral_count}/5\n\n"
 
         f"Đánh giá tổng hợp: {status}\n"
         f"Đây là mô tả mức độ đồng thuận, "
@@ -544,9 +693,19 @@ def telegram_send(message):
 
 def process_asset(symbol, asset_name, state):
 
-    results = {}
     errors = []
+    results = {}
 
+    # Lấy giá mới nhất riêng, không lấy giá H1 thay thế
+    try:
+        live_tick = get_latest_tick(symbol)
+
+    except Exception as exc:
+        error = f"{symbol} giá hiện tại: {exc}"
+        print(f"LỖI: {error}")
+        return [error]
+
+    # Lấy dữ liệu 5 khung nến đã đóng
     for interval, tf_name in TIMEFRAMES.items():
 
         try:
@@ -576,17 +735,14 @@ def process_asset(symbol, asset_name, state):
 
             print(f"LỖI: {error}")
 
-    if len(results) != 3:
+    if len(results) != len(TIMEFRAMES):
 
         print(
-            f"{asset_name}: không đủ dữ liệu "
-            "ba khung, chưa gửi báo cáo."
+            f"{asset_name}: thiếu dữ liệu một hoặc nhiều khung, "
+            "chưa gửi báo cáo phân tích đầy đủ."
         )
 
         return errors
-
-    # Thoi diem lap bao cao
-    report_time = current_vn_time()
 
     reports = []
 
@@ -594,11 +750,16 @@ def process_asset(symbol, asset_name, state):
         f"📊 BẢN TIN PHÂN TÍCH MÔ PHỎNG\n"
         f"{asset_name}\n"
         f"Nguồn: BiQuote API\n"
-        f"Thời điểm lập báo cáo: {report_time}\n"
-        f"Chế độ: Cập nhật mỗi lần workflow chạy"
+        f"Thời điểm tạo báo cáo: {current_vn_time()}\n"
+        f"Chế độ: Lấy giá mới nhất tại mỗi lần chạy"
     )
 
-    # Chi tiet cac khung
+    # Giá tick mới nhất
+    reports.append(
+        make_live_price_report(symbol, live_tick)
+    )
+
+    # Phân tích 5 khung
     for interval, tf_name in TIMEFRAMES.items():
 
         row, bias, reasons = results[interval]
@@ -612,28 +773,35 @@ def process_asset(symbol, asset_name, state):
             )
         )
 
-    # Tong hop
+    # Tổng hợp
     reports.append(
         make_consensus(results)
     )
 
     reports.append(
-        "⚠️ Dữ liệu tham khảo phục vụ học tập "
-        "và theo dõi thị trường.\n"
-        "Không phải khuyến nghị đầu tư hay giao dịch."
+        "⚠️ Giá hiện tại là dữ liệu tick gần nhất API cung cấp; "
+        "các chỉ báo được tính từ nến đã đóng.\n"
+        "Thời gian chạy GitHub Actions có thể bị trễ so với lịch.\n"
+        "Báo cáo phục vụ học tập và theo dõi thị trường, "
+        "không phải khuyến nghị giao dịch."
+    )
+
+    # Ghi thời gian ngay trước khi gửi
+    send_time = current_vn_time()
+
+    reports[0] += (
+        f"\nThời điểm chuẩn bị gửi Telegram: {send_time}"
     )
 
     message = "\n\n━━━━━━━━━━━━━━\n\n".join(
         reports
     )
 
-    # Gui Telegram
     telegram_send(message)
 
-    # Luu thoi diem bao cao
-    state["last_reports"][symbol] = report_time
+    # Lưu trạng thái sau khi gửi thành công
+    state["last_reports"][symbol] = send_time
 
-    # Luu nen moi nhat
     for interval in TIMEFRAMES:
 
         key = f"{symbol}_{interval}"
@@ -683,7 +851,9 @@ def main():
         for error in all_errors:
             print(error)
 
-    if len(all_errors) == len(SYMBOLS) * len(TIMEFRAMES):
+    if len(all_errors) == len(SYMBOLS) * (
+        len(TIMEFRAMES) + 1
+    ):
         raise RuntimeError(
             "Không lấy được dữ liệu cho cả hai tài sản."
         )
