@@ -2,14 +2,15 @@
 import os
 import json
 from pathlib import Path
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import requests
 import pandas as pd
 
-# ==============================
+# =====================================
 # CAU HINH
-# ==============================
+# =====================================
 
 BASE = "https://biquote.io/api"
 
@@ -35,11 +36,34 @@ VN = ZoneInfo("Asia/Ho_Chi_Minh")
 TIMEOUT = 25
 
 
-# ==============================
+# =====================================
+# THOI GIAN
+# =====================================
+
+def current_vn_time():
+    return datetime.now(VN).strftime(
+        "%d/%m/%Y %H:%M:%S"
+    ) + " (VN)"
+
+
+def fmt_time(value):
+    if pd.isna(value):
+        return "Không xác định"
+
+    return (
+        value.to_pydatetime()
+        .astimezone(VN)
+        .strftime("%d/%m/%Y %H:%M")
+        + " (VN)"
+    )
+
+
+# =====================================
 # QUAN LY TRANG THAI
-# ==============================
+# =====================================
 
 def load_state():
+
     default = {
         "last_bars": {},
         "last_reports": {}
@@ -64,19 +88,24 @@ def load_state():
 
 
 def save_state(state):
+
     temp = STATE_FILE.with_suffix(".tmp")
 
     temp.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2),
+        json.dumps(
+            state,
+            ensure_ascii=False,
+            indent=2
+        ),
         encoding="utf-8"
     )
 
     temp.replace(STATE_FILE)
 
 
-# ==============================
+# =====================================
 # LAY DU LIEU
-# ==============================
+# =====================================
 
 def get_bars(symbol, interval, limit):
 
@@ -97,12 +126,14 @@ def get_bars(symbol, interval, limit):
     bars = payload.get("bars", [])
 
     if not isinstance(bars, list):
-        raise RuntimeError("API không trả về danh sách nến.")
+        raise RuntimeError(
+            "API không trả về danh sách nến."
+        )
 
-    # Chỉ sử dụng nến đã đóng.
     closed = []
 
     for bar in bars:
+
         is_open = bar.get("isOpen", False)
 
         if isinstance(is_open, str):
@@ -121,12 +152,18 @@ def get_bars(symbol, interval, limit):
     df = pd.DataFrame(closed)
 
     required = [
-        "openTime", "open", "high", "low", "close"
+        "openTime",
+        "open",
+        "high",
+        "low",
+        "close"
     ]
 
     for col in required:
         if col not in df.columns:
-            raise RuntimeError(f"Thiếu dữ liệu {col}")
+            raise RuntimeError(
+                f"Thiếu dữ liệu {col}"
+            )
 
     df["openTime"] = pd.to_datetime(
         df["openTime"],
@@ -149,21 +186,23 @@ def get_bars(symbol, interval, limit):
     )
 
     if len(df) < 60:
-        raise RuntimeError("Dữ liệu hợp lệ không đủ 60 nến.")
+        raise RuntimeError(
+            "Dữ liệu hợp lệ không đủ 60 nến."
+        )
 
     return df
 
 
-# ==============================
+# =====================================
 # TINH CHI BAO
-# ==============================
+# =====================================
 
 def add_indicators(df):
 
     d = df.copy()
     close = d["close"]
 
-    # EMA
+    # EMA20 va EMA50
     d["ema20"] = close.ewm(
         span=20,
         adjust=False
@@ -174,7 +213,7 @@ def add_indicators(df):
         adjust=False
     ).mean()
 
-    # RSI 14
+    # RSI14
     delta = close.diff()
 
     gain = delta.clip(lower=0)
@@ -192,20 +231,26 @@ def add_indicators(df):
         min_periods=14
     ).mean()
 
-    rs = avg_gain / avg_loss.replace(0, float("nan"))
+    rs = avg_gain / avg_loss.replace(
+        0,
+        float("nan")
+    )
 
     rsi = 100 - (100 / (1 + rs))
 
     rsi = rsi.mask(
-        (avg_loss == 0) & (avg_gain > 0), 100
+        (avg_loss == 0) & (avg_gain > 0),
+        100
     )
 
     rsi = rsi.mask(
-        (avg_gain == 0) & (avg_loss > 0), 0
+        (avg_gain == 0) & (avg_loss > 0),
+        0
     )
 
     rsi = rsi.mask(
-        (avg_gain == 0) & (avg_loss == 0), 50
+        (avg_gain == 0) & (avg_loss == 0),
+        50
     )
 
     d["rsi"] = rsi.fillna(50)
@@ -228,7 +273,7 @@ def add_indicators(df):
         adjust=False
     ).mean()
 
-    # ATR
+    # ATR14
     prev_close = close.shift(1)
 
     tr = pd.concat(
@@ -258,9 +303,9 @@ def add_indicators(df):
     return d
 
 
-# ==============================
+# =====================================
 # PHAN LOAI XU HUONG
-# ==============================
+# =====================================
 
 def classify(row):
 
@@ -268,29 +313,37 @@ def classify(row):
 
     if row["ema20"] > row["ema50"]:
         reasons.append("EMA20 nằm trên EMA50")
+
     elif row["ema20"] < row["ema50"]:
         reasons.append("EMA20 nằm dưới EMA50")
+
     else:
         reasons.append("EMA20 và EMA50 bằng nhau")
 
     if row["close"] > row["ema20"]:
         reasons.append("Giá đóng trên EMA20")
+
     elif row["close"] < row["ema20"]:
         reasons.append("Giá đóng dưới EMA20")
+
     else:
         reasons.append("Giá đóng bằng EMA20")
 
     if row["rsi"] > 50:
         reasons.append("RSI trên 50")
+
     elif row["rsi"] < 50:
         reasons.append("RSI dưới 50")
+
     else:
         reasons.append("RSI ở mức 50")
 
     if row["macd"] > row["signal"]:
         reasons.append("MACD trên Signal")
+
     elif row["macd"] < row["signal"]:
         reasons.append("MACD dưới Signal")
+
     else:
         reasons.append("MACD bằng Signal")
 
@@ -310,17 +363,19 @@ def classify(row):
 
     if up:
         status = "TĂNG"
+
     elif down:
         status = "GIẢM"
+
     else:
         status = "TRUNG LẬP"
 
     return status, reasons
 
 
-# ==============================
+# =====================================
 # DINH DANG
-# ==============================
+# =====================================
 
 def fmt_price(value):
 
@@ -330,23 +385,13 @@ def fmt_price(value):
     return f"{float(value):,.2f}"
 
 
-def fmt_time(value):
-
-    return (
-        value.to_pydatetime()
-        .astimezone(VN)
-        .strftime("%d/%m/%Y %H:%M")
-        + " (VN)"
-    )
-
-
 def rsi_description(value):
 
     if value >= 70:
-        return "Động lượng cao, cần chú ý trạng thái quá mua"
+        return "Động lượng cao, cần chú ý quá mua"
 
     if value <= 30:
-        return "Động lượng thấp, cần chú ý trạng thái quá bán"
+        return "Động lượng thấp, cần chú ý quá bán"
 
     if value > 50:
         return "Động lượng nghiêng tăng"
@@ -368,28 +413,38 @@ def macd_description(row):
     return "MACD bằng Signal"
 
 
-# ==============================
+# =====================================
 # BAO CAO TUNG KHUNG
-# ==============================
+# =====================================
 
-def make_timeframe_report(tf_name, row, bias, reasons):
+def make_timeframe_report(
+    tf_name,
+    row,
+    bias,
+    reasons
+):
 
     reason_text = "\n".join(
-        f"  • {reason}" for reason in reasons
+        f"  • {reason}"
+        for reason in reasons
     )
 
     return (
         f"📍 KHUNG {tf_name}\n"
         f"Trạng thái: {bias}\n"
-        f"Giá đóng: {fmt_price(row['close'])}\n\n"
+        f"Giá đóng: {fmt_price(row['close'])}\n"
+        f"Thời gian nến: {fmt_time(row['openTime'])}\n\n"
 
         f"EMA20: {fmt_price(row['ema20'])}\n"
         f"EMA50: {fmt_price(row['ema50'])}\n"
+
         f"RSI14: {float(row['rsi']):.1f}\n"
         f"  {rsi_description(row['rsi'])}\n"
+
         f"MACD: {fmt_price(row['macd'])}\n"
         f"Signal: {fmt_price(row['signal'])}\n"
         f"  {macd_description(row)}\n"
+
         f"ATR14: {fmt_price(row['atr'])}\n"
         f"Hỗ trợ: {fmt_price(row['support'])}\n"
         f"Kháng cự: {fmt_price(row['resistance'])}\n\n"
@@ -399,9 +454,9 @@ def make_timeframe_report(tf_name, row, bias, reasons):
     )
 
 
-# ==============================
-# TONG HOP
-# ==============================
+# =====================================
+# TONG HOP BA KHUNG
+# =====================================
 
 def make_consensus(results):
 
@@ -445,9 +500,9 @@ def make_consensus(results):
     )
 
 
-# ==============================
+# =====================================
 # TELEGRAM
-# ==============================
+# =====================================
 
 def telegram_send(message):
 
@@ -483,15 +538,13 @@ def telegram_send(message):
         )
 
 
-# ==============================
+# =====================================
 # XU LY TUNG TAI SAN
-# ==============================
+# =====================================
 
 def process_asset(symbol, asset_name, state):
 
     results = {}
-    new_candles = {}
-
     errors = []
 
     for interval, tf_name in TIMEFRAMES.items():
@@ -515,13 +568,6 @@ def process_asset(symbol, asset_name, state):
                 reasons
             )
 
-            key = f"{symbol}_{interval}"
-
-            candle_id = row["openTime"].isoformat()
-
-            if state["last_bars"].get(key) != candle_id:
-                new_candles[key] = candle_id
-
         except Exception as exc:
 
             error = f"{symbol} {interval}: {exc}"
@@ -530,33 +576,29 @@ def process_asset(symbol, asset_name, state):
 
             print(f"LỖI: {error}")
 
-    if not results:
-        return errors
-
-    # Không cập nhật trạng thái nến khi thiếu dữ liệu
-    # của một khung, tránh bỏ sót báo cáo sau đó.
     if len(results) != 3:
+
         print(
-            f"{asset_name}: chưa đủ cả ba khung, "
-            "chưa gửi báo cáo tổng hợp."
+            f"{asset_name}: không đủ dữ liệu "
+            "ba khung, chưa gửi báo cáo."
         )
+
         return errors
 
-    if not new_candles:
-        print(f"{asset_name}: không có nến mới.")
-        return errors
+    # Thoi diem lap bao cao
+    report_time = current_vn_time()
 
     reports = []
 
-    # Thông tin chung
     reports.append(
         f"📊 BẢN TIN PHÂN TÍCH MÔ PHỎNG\n"
         f"{asset_name}\n"
         f"Nguồn: BiQuote API\n"
-        f"Cập nhật: {fmt_time(results['1h'][0]['openTime'])}"
+        f"Thời điểm lập báo cáo: {report_time}\n"
+        f"Chế độ: Cập nhật mỗi lần workflow chạy"
     )
 
-    # Chi tiết ba khung
+    # Chi tiet cac khung
     for interval, tf_name in TIMEFRAMES.items():
 
         row, bias, reasons = results[interval]
@@ -570,7 +612,7 @@ def process_asset(symbol, asset_name, state):
             )
         )
 
-    # Tổng hợp
+    # Tong hop
     reports.append(
         make_consensus(results)
     )
@@ -585,29 +627,44 @@ def process_asset(symbol, asset_name, state):
         reports
     )
 
-    # Telegram gửi thành công mới lưu trạng thái.
+    # Gui Telegram
     telegram_send(message)
 
-    state["last_bars"].update(new_candles)
+    # Luu thoi diem bao cao
+    state["last_reports"][symbol] = report_time
+
+    # Luu nen moi nhat
+    for interval in TIMEFRAMES:
+
+        key = f"{symbol}_{interval}"
+
+        state["last_bars"][key] = (
+            results[interval][0]["openTime"].isoformat()
+        )
 
     save_state(state)
 
-    print(f"Đã gửi báo cáo: {asset_name}")
+    print(
+        f"Đã gửi báo cáo thành công: {asset_name}"
+    )
 
     return errors
 
 
-# ==============================
+# =====================================
 # CHUONG TRINH CHINH
-# ==============================
+# =====================================
 
 def main():
+
+    print(
+        "BẮT ĐẦU KIỂM TRA: "
+        + current_vn_time()
+    )
 
     state = load_state()
 
     all_errors = []
-
-    successful_assets = 0
 
     for symbol, asset_name in SYMBOLS.items():
 
@@ -619,21 +676,21 @@ def main():
 
         all_errors.extend(errors)
 
-        if len(errors) == 0:
-            successful_assets += 1
-
-    if successful_assets == 0:
-        raise RuntimeError(
-            "Không có tài sản nào lấy đủ dữ liệu thành công."
-        )
-
     if all_errors:
-        print("CẢNH BÁO: Một số dữ liệu bị lỗi.")
+
+        print("CẢNH BÁO: Có dữ liệu bị lỗi.")
 
         for error in all_errors:
             print(error)
 
-    print("HOÀN TẤT KIỂM TRA XAUUSD VÀ BTCUSD.")
+    if len(all_errors) == len(SYMBOLS) * len(TIMEFRAMES):
+        raise RuntimeError(
+            "Không lấy được dữ liệu cho cả hai tài sản."
+        )
+
+    print(
+        "HOÀN TẤT KIỂM TRA XAUUSD VÀ BTCUSD."
+    )
 
 
 if __name__ == "__main__":
