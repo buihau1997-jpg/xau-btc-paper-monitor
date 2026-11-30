@@ -1,7 +1,8 @@
+
 import os
 import json
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
@@ -13,12 +14,9 @@ import pandas as pd
 
 BASE = "https://biquote.io/api"
 
-SYMBOLS = {
-    "XAUUSD": "VÀNG XAU/USD",
-    "BTCUSD": "BITCOIN BTC/USD"
-}
+SYMBOL = "XAUUSD"
+ASSET_NAME = "VÀNG XAU/USD"
 
-# Đủ 5 khung thời gian
 TIMEFRAMES = {
     "5m": "M5",
     "30m": "M30",
@@ -27,7 +25,6 @@ TIMEFRAMES = {
     "1d": "D1"
 }
 
-# Giới hạn theo tài liệu BiQuote
 LIMITS = {
     "5m": 288,
     "30m": 192,
@@ -36,11 +33,15 @@ LIMITS = {
     "1d": 500
 }
 
-STATE_FILE = Path("state.json")
 VN = ZoneInfo("Asia/Ho_Chi_Minh")
+STATE_FILE = Path("state.json")
 TIMEOUT = 25
 
-# Quá 5 phút thì không coi là dữ liệu giá mới
+# Vùng cảnh báo: 15% ATR H1, tối thiểu 1 USD
+MIN_BUFFER = 1.0
+ATR_FACTOR = 0.15
+
+# Dữ liệu giá quá 5 phút không dùng để cảnh báo
 MAX_QUOTE_AGE = 300
 
 
@@ -48,13 +49,18 @@ MAX_QUOTE_AGE = 300
 # THOI GIAN
 # =====================================
 
-def current_vn_time():
-    return datetime.now(VN).strftime(
-        "%d/%m/%Y %H:%M:%S"
-    ) + " (VN)"
+def now_vn():
+    return datetime.now(VN)
 
 
-def parse_utc(value):
+def time_text(dt=None):
+    if dt is None:
+        dt = now_vn()
+
+    return dt.strftime("%d/%m/%Y %H:%M:%S") + " (VN)"
+
+
+def parse_time(value):
     if not value:
         return None
 
@@ -74,8 +80,8 @@ def parse_utc(value):
         return None
 
 
-def fmt_time(value):
-    dt = parse_utc(value)
+def format_time(value):
+    dt = parse_time(value)
 
     if dt is None:
         return "Không xác định"
@@ -86,14 +92,32 @@ def fmt_time(value):
 
 
 # =====================================
-# QUAN LY TRANG THAI
+# HTTP
+# =====================================
+
+def api_get(path, params=None):
+    url = BASE + path
+
+    response = requests.get(
+        url,
+        params=params,
+        timeout=TIMEOUT
+    )
+
+    response.raise_for_status()
+
+    return response.json()
+
+
+# =====================================
+# STATE
 # =====================================
 
 def load_state():
 
     default = {
-        "last_bars": {},
-        "last_reports": {}
+        "last_daily_date": "",
+        "active_alerts": {}
     }
 
     if not STATE_FILE.exists():
@@ -104,13 +128,13 @@ def load_state():
             STATE_FILE.read_text(encoding="utf-8")
         )
 
-        state.setdefault("last_bars", {})
-        state.setdefault("last_reports", {})
+        state.setdefault("last_daily_date", "")
+        state.setdefault("active_alerts", {})
 
         return state
 
     except Exception as exc:
-        print(f"Lỗi đọc state.json: {exc}")
+        print("Lỗi state:", exc)
         return default
 
 
@@ -131,167 +155,117 @@ def save_state(state):
 
 
 # =====================================
-# LAY GIA MOI NHAT
+# TELEGRAM
 # =====================================
 
-def get_latest_tick(symbol):
+def telegram_send(message):
 
-    url = f"{BASE}/{symbol}"
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
 
-    response = requests.get(
-        url,
-        params={"allowStale": "true"},
-        timeout=TIMEOUT
-    )
-
-    response.raise_for_status()
-
-    tick = response.json()
-
-    if not isinstance(tick, dict):
+    if not token or not chat_id:
         raise RuntimeError(
-            "API không trả về dữ liệu giá hợp lệ."
+            "Thiếu TELEGRAM_BOT_TOKEN hoặc TELEGRAM_CHAT_ID"
         )
 
-    mid = pd.to_numeric(
-        tick.get("mid"),
-        errors="coerce"
+    url = (
+        f"https://api.telegram.org/bot"
+        f"{token}/sendMessage"
     )
 
-    if pd.isna(mid):
-        raise RuntimeError(
-            f"Không có giá mid của {symbol}."
-        )
-
-    timestamp = (
-        tick.get("timestamp")
-        or tick.get("lastQuoteAt")
-    )
-
-    quote_time = parse_utc(timestamp)
-
-    if quote_time is not None:
-        age_seconds = max(
-            0,
-            (
-                datetime.now(timezone.utc)
-                - quote_time
-            ).total_seconds()
-        )
-    else:
-        age_seconds = tick.get("quoteAgeSeconds")
-
-    if age_seconds is not None:
-        try:
-            age_seconds = float(age_seconds)
-        except (TypeError, ValueError):
-            age_seconds = None
-
-    stale_value = tick.get("stale", False)
-
-    if isinstance(stale_value, str):
-        stale_value = stale_value.lower() in (
-            "true", "1", "yes"
-        )
-
-    market_state = str(
-        tick.get("marketState", "unknown")
-    ).lower()
-
-    if market_state == "closed":
-        quote_status = "THỊ TRƯỜNG ĐÓNG CỬA - GIÁ CUỐI"
-
-    elif stale_value or (
-        age_seconds is not None
-        and age_seconds > MAX_QUOTE_AGE
-    ):
-        quote_status = "CẢNH BÁO: DỮ LIỆU GIÁ ĐÃ CŨ"
-
-    elif age_seconds is None:
-        quote_status = "CHƯA XÁC MINH ĐƯỢC ĐỘ MỚI"
-
-    else:
-        quote_status = "DỮ LIỆU GIÁ MỚI"
-
-    return {
-        "mid": float(mid),
-        "bid": tick.get("bid"),
-        "ask": tick.get("ask"),
-        "timestamp": timestamp,
-        "age_seconds": age_seconds,
-        "market_state": market_state,
-        "status": quote_status,
-        "source": tick.get("source", "BiQuote API")
-    }
-
-
-def make_live_price_report(symbol, tick):
-
-    age = tick["age_seconds"]
-
-    if age is None:
-        age_text = "Không xác định"
-    else:
-        age_text = f"{age:.0f} giây"
-
-    return (
-        f"💹 GIÁ THỊ TRƯỜNG TẠI LÚC LẤY DỮ LIỆU\n"
-        f"Giá {symbol}: {tick['mid']:,.2f}\n"
-        f"Bid: {tick['bid']}\n"
-        f"Ask: {tick['ask']}\n"
-        f"Thời gian dữ liệu giá: "
-        f"{fmt_time(tick['timestamp'])}\n"
-        f"Tuổi dữ liệu: {age_text}\n"
-        f"Trạng thái: {tick['status']}\n"
-        f"Nguồn: {tick['source']}"
-    )
-
-
-# =====================================
-# LAY DU LIEU NEN
-# =====================================
-
-def get_bars(symbol, interval, limit):
-
-    url = f"{BASE}/{symbol}/ohlc"
-
-    response = requests.get(
+    response = requests.post(
         url,
-        params={
-            "interval": interval,
-            "limit": limit
+        json={
+            "chat_id": chat_id,
+            "text": message,
+            "disable_web_page_preview": True
         },
         timeout=TIMEOUT
     )
 
     response.raise_for_status()
 
-    payload = response.json()
-    bars = payload.get("bars", [])
+    if not response.json().get("ok"):
+        raise RuntimeError("Telegram gửi thất bại")
+
+
+# =====================================
+# GIA VANG MOI NHAT
+# =====================================
+
+def get_live_price():
+
+    tick = api_get(
+        f"/{SYMBOL}",
+        params={"allowStale": "true"}
+    )
+
+    price = pd.to_numeric(
+        tick.get("mid"),
+        errors="coerce"
+    )
+
+    if pd.isna(price):
+        raise RuntimeError("Không có giá vàng hợp lệ")
+
+    quote_time = parse_time(tick.get("timestamp"))
+
+    age = tick.get("quoteAgeSeconds")
+
+    if age is None and quote_time:
+        age = (
+            datetime.now(timezone.utc) - quote_time
+        ).total_seconds()
+
+    try:
+        age = float(age) if age is not None else None
+    except (TypeError, ValueError):
+        age = None
+
+    stale = tick.get("stale", False)
+
+    if isinstance(stale, str):
+        stale = stale.lower() in ("true", "1", "yes")
+
+    fresh = (
+        not stale
+        and age is not None
+        and age <= MAX_QUOTE_AGE
+        and str(tick.get("marketState", "")).lower() != "closed"
+    )
+
+    return {
+        "price": float(price),
+        "time": tick.get("timestamp"),
+        "age": age,
+        "fresh": fresh,
+        "market_state": tick.get("marketState", "unknown")
+    }
+
+
+# =====================================
+# LAY NEN
+# =====================================
+
+def get_bars(interval, limit):
+
+    data = api_get(
+        f"/{SYMBOL}/ohlc",
+        params={
+            "interval": interval,
+            "limit": limit
+        }
+    )
+
+    bars = data.get("bars", [])
 
     if not isinstance(bars, list):
-        raise RuntimeError(
-            "API không trả về danh sách nến."
-        )
+        raise RuntimeError("API không trả về danh sách nến")
 
-    closed = []
-
-    for bar in bars:
-
-        is_open = bar.get("isOpen", False)
-
-        if isinstance(is_open, str):
-            is_open = is_open.lower() in (
-                "true", "1", "yes"
-            )
-
-        if not is_open:
-            closed.append(bar)
-
-    if len(closed) < 60:
-        raise RuntimeError(
-            f"Không đủ nến đóng: {symbol} {interval}"
-        )
+    closed = [
+        bar for bar in bars
+        if not bar.get("isOpen", False)
+    ]
 
     df = pd.DataFrame(closed)
 
@@ -303,11 +277,8 @@ def get_bars(symbol, interval, limit):
         "close"
     ]
 
-    for col in required:
-        if col not in df.columns:
-            raise RuntimeError(
-                f"Thiếu dữ liệu {col}"
-            )
+    if not all(col in df.columns for col in required):
+        raise RuntimeError("Thiếu dữ liệu OHLC")
 
     df["openTime"] = pd.to_datetime(
         df["openTime"],
@@ -331,14 +302,14 @@ def get_bars(symbol, interval, limit):
 
     if len(df) < 60:
         raise RuntimeError(
-            "Dữ liệu hợp lệ không đủ 60 nến."
+            f"Không đủ nến {interval}: {len(df)}"
         )
 
     return df
 
 
 # =====================================
-# TINH CHI BAO
+# CHI BAO
 # =====================================
 
 def add_indicators(df):
@@ -356,7 +327,6 @@ def add_indicators(df):
         adjust=False
     ).mean()
 
-    # RSI14
     delta = close.diff()
 
     gain = delta.clip(lower=0)
@@ -374,31 +344,12 @@ def add_indicators(df):
         min_periods=14
     ).mean()
 
-    rs = avg_gain / avg_loss.replace(
-        0,
-        float("nan")
-    )
+    rs = avg_gain / avg_loss.replace(0, float("nan"))
 
-    rsi = 100 - (100 / (1 + rs))
+    d["rsi"] = (
+        100 - 100 / (1 + rs)
+    ).fillna(50)
 
-    rsi = rsi.mask(
-        (avg_loss == 0) & (avg_gain > 0),
-        100
-    )
-
-    rsi = rsi.mask(
-        (avg_gain == 0) & (avg_loss > 0),
-        0
-    )
-
-    rsi = rsi.mask(
-        (avg_gain == 0) & (avg_loss == 0),
-        50
-    )
-
-    d["rsi"] = rsi.fillna(50)
-
-    # MACD
     ema12 = close.ewm(
         span=12,
         adjust=False
@@ -416,7 +367,6 @@ def add_indicators(df):
         adjust=False
     ).mean()
 
-    # ATR14
     prev_close = close.shift(1)
 
     tr = pd.concat(
@@ -434,61 +384,14 @@ def add_indicators(df):
         min_periods=14
     ).mean()
 
-    # Ho tro va khang cu
-    d["support"] = (
-        d["low"].shift(1).rolling(20).min()
-    )
-
-    d["resistance"] = (
-        d["high"].shift(1).rolling(20).max()
-    )
-
     return d
 
 
 # =====================================
-# PHAN LOAI XU HUONG
+# XU HUONG
 # =====================================
 
 def classify(row):
-
-    reasons = []
-
-    if row["ema20"] > row["ema50"]:
-        reasons.append("EMA20 nằm trên EMA50")
-
-    elif row["ema20"] < row["ema50"]:
-        reasons.append("EMA20 nằm dưới EMA50")
-
-    else:
-        reasons.append("EMA20 và EMA50 bằng nhau")
-
-    if row["close"] > row["ema20"]:
-        reasons.append("Giá đóng trên EMA20")
-
-    elif row["close"] < row["ema20"]:
-        reasons.append("Giá đóng dưới EMA20")
-
-    else:
-        reasons.append("Giá đóng bằng EMA20")
-
-    if row["rsi"] > 50:
-        reasons.append("RSI trên 50")
-
-    elif row["rsi"] < 50:
-        reasons.append("RSI dưới 50")
-
-    else:
-        reasons.append("RSI ở mức 50")
-
-    if row["macd"] > row["signal"]:
-        reasons.append("MACD trên Signal")
-
-    elif row["macd"] < row["signal"]:
-        reasons.append("MACD dưới Signal")
-
-    else:
-        reasons.append("MACD bằng Signal")
 
     up = (
         row["ema20"] > row["ema50"]
@@ -505,212 +408,23 @@ def classify(row):
     )
 
     if up:
-        status = "TĂNG"
+        return "TĂNG"
 
-    elif down:
-        status = "GIẢM"
+    if down:
+        return "GIẢM"
 
-    else:
-        status = "TRUNG LẬP"
-
-    return status, reasons
+    return "TRUNG LẬP"
 
 
-# =====================================
-# DINH DANG
-# =====================================
+def get_analysis():
 
-def fmt_price(value):
-
-    if pd.isna(value):
-        return "Chưa đủ dữ liệu"
-
-    return f"{float(value):,.2f}"
-
-
-def rsi_description(value):
-
-    if value >= 70:
-        return "Động lượng cao, cần chú ý vùng quá mua"
-
-    if value <= 30:
-        return "Động lượng thấp, cần chú ý vùng quá bán"
-
-    if value > 50:
-        return "Động lượng nghiêng tăng"
-
-    if value < 50:
-        return "Động lượng nghiêng giảm"
-
-    return "Động lượng trung tính"
-
-
-def macd_description(row):
-
-    if row["macd"] > row["signal"]:
-        return "MACD cao hơn Signal"
-
-    if row["macd"] < row["signal"]:
-        return "MACD thấp hơn Signal"
-
-    return "MACD bằng Signal"
-
-
-# =====================================
-# BAO CAO TUNG KHUNG
-# =====================================
-
-def make_timeframe_report(
-    tf_name,
-    row,
-    bias,
-    reasons
-):
-
-    reason_text = "\n".join(
-        f"  • {reason}"
-        for reason in reasons
-    )
-
-    return (
-        f"📍 KHUNG {tf_name}\n"
-        f"Trạng thái: {bias}\n"
-        f"Giá đóng nến: {fmt_price(row['close'])}\n"
-        f"Thời gian mở nến tham chiếu: "
-        f"{fmt_time(row['openTime'])}\n\n"
-
-        f"EMA20: {fmt_price(row['ema20'])}\n"
-        f"EMA50: {fmt_price(row['ema50'])}\n"
-
-        f"RSI14: {float(row['rsi']):.1f}\n"
-        f"  {rsi_description(row['rsi'])}\n"
-
-        f"MACD: {fmt_price(row['macd'])}\n"
-        f"Signal: {fmt_price(row['signal'])}\n"
-        f"  {macd_description(row)}\n"
-
-        f"ATR14: {fmt_price(row['atr'])}\n"
-        f"Hỗ trợ tham khảo: {fmt_price(row['support'])}\n"
-        f"Kháng cự tham khảo: {fmt_price(row['resistance'])}\n\n"
-
-        f"Lý do phân loại:\n"
-        f"{reason_text}"
-    )
-
-
-# =====================================
-# TONG HOP NAM KHUNG
-# =====================================
-
-def make_consensus(results):
-
-    intervals = list(TIMEFRAMES.keys())
-
-    statuses = [
-        results[x][1]
-        for x in intervals
-    ]
-
-    up_count = statuses.count("TĂNG")
-    down_count = statuses.count("GIẢM")
-    neutral_count = statuses.count("TRUNG LẬP")
-
-    if up_count == len(intervals):
-        status = "ĐỒNG THUẬN TĂNG"
-
-    elif down_count == len(intervals):
-        status = "ĐỒNG THUẬN GIẢM"
-
-    elif up_count > down_count:
-        status = "NGHIÊNG TĂNG - CHƯA ĐỒNG THUẬN"
-
-    elif down_count > up_count:
-        status = "NGHIÊNG GIẢM - CHƯA ĐỒNG THUẬN"
-
-    else:
-        status = "CHƯA ĐỒNG THUẬN"
-
-    detail = "\n".join(
-        f"{TIMEFRAMES[x]}: {results[x][1]}"
-        for x in intervals
-    )
-
-    return (
-        f"📊 TỔNG HỢP NĂM KHUNG\n"
-        f"{detail}\n\n"
-
-        f"Số khung nghiêng tăng: {up_count}/5\n"
-        f"Số khung nghiêng giảm: {down_count}/5\n"
-        f"Số khung trung lập: {neutral_count}/5\n\n"
-
-        f"Đánh giá tổng hợp: {status}\n"
-        f"Đây là mô tả mức độ đồng thuận, "
-        f"không phải xác suất thị trường."
-    )
-
-
-# =====================================
-# TELEGRAM
-# =====================================
-
-def telegram_send(message):
-
-    token = os.getenv("TELEGRAM_BOT_TOKEN")
-    chat_id = os.getenv("TELEGRAM_CHAT_ID")
-
-    if not token or not chat_id:
-        raise RuntimeError(
-            "Thiếu TELEGRAM_BOT_TOKEN hoặc TELEGRAM_CHAT_ID."
-        )
-
-    url = (
-        f"https://api.telegram.org/bot{token}/sendMessage"
-    )
-
-    response = requests.post(
-        url,
-        json={
-            "chat_id": chat_id,
-            "text": message,
-            "disable_web_page_preview": True
-        },
-        timeout=TIMEOUT
-    )
-
-    response.raise_for_status()
-
-    result = response.json()
-
-    if not result.get("ok"):
-        raise RuntimeError(
-            "Telegram không xác nhận gửi thành công."
-        )
-
-
-# =====================================
-# XU LY TUNG TAI SAN
-# =====================================
-
-def process_asset(symbol, asset_name, state):
-
-    errors = []
     results = {}
+    errors = []
 
-    # Lấy giá mới nhất riêng, không lấy giá H1 thay thế
-    try:
-        live_tick = get_latest_tick(symbol)
-
-    except Exception as exc:
-        error = f"{symbol} giá hiện tại: {exc}"
-        print(f"LỖI: {error}")
-        return [error]
-
-    # Lấy dữ liệu 5 khung nến đã đóng
-    for interval, tf_name in TIMEFRAMES.items():
+    for interval, name in TIMEFRAMES.items():
 
         try:
             df = get_bars(
-                symbol,
                 interval,
                 LIMITS[interval]
             )
@@ -719,104 +433,431 @@ def process_asset(symbol, asset_name, state):
 
             row = df.iloc[-1]
 
-            bias, reasons = classify(row)
-
-            results[interval] = (
-                row,
-                bias,
-                reasons
-            )
+            results[interval] = {
+                "name": name,
+                "row": row,
+                "status": classify(row)
+            }
 
         except Exception as exc:
-
-            error = f"{symbol} {interval}: {exc}"
-
-            errors.append(error)
-
-            print(f"LỖI: {error}")
-
-    if len(results) != len(TIMEFRAMES):
-
-        print(
-            f"{asset_name}: thiếu dữ liệu một hoặc nhiều khung, "
-            "chưa gửi báo cáo phân tích đầy đủ."
-        )
-
-        return errors
-
-    reports = []
-
-    reports.append(
-        f"📊 BẢN TIN PHÂN TÍCH MÔ PHỎNG\n"
-        f"{asset_name}\n"
-        f"Nguồn: BiQuote API\n"
-        f"Thời điểm tạo báo cáo: {current_vn_time()}\n"
-        f"Chế độ: Lấy giá mới nhất tại mỗi lần chạy"
-    )
-
-    # Giá tick mới nhất
-    reports.append(
-        make_live_price_report(symbol, live_tick)
-    )
-
-    # Phân tích 5 khung
-    for interval, tf_name in TIMEFRAMES.items():
-
-        row, bias, reasons = results[interval]
-
-        reports.append(
-            make_timeframe_report(
-                tf_name,
-                row,
-                bias,
-                reasons
+            errors.append(
+                f"{name}: {exc}"
             )
+
+    return results, errors
+
+
+# =====================================
+# VUNG HO TRO / KHANG CU
+# =====================================
+
+def get_price_zones(results):
+
+    zones = []
+
+    for interval in ("1h", "4h"):
+
+        if interval not in results:
+            continue
+
+        df = get_bars(
+            interval,
+            LIMITS[interval]
         )
 
-    # Tổng hợp
-    reports.append(
-        make_consensus(results)
+        # 20 nến đã đóng gần nhất
+        recent = df.tail(20)
+
+        support = float(recent["low"].min())
+        resistance = float(recent["high"].max())
+
+        zones.append({
+            "key": f"SUPPORT_{interval}",
+            "label": f"HỖ TRỢ {TIMEFRAMES[interval]}",
+            "price": support,
+            "type": "HỖ TRỢ"
+        })
+
+        zones.append({
+            "key": f"RESISTANCE_{interval}",
+            "label": f"KHÁNG CỰ {TIMEFRAMES[interval]}",
+            "price": resistance,
+            "type": "KHÁNG CỰ"
+        })
+
+    return zones
+
+
+# =====================================
+# CANH BAO KHI GIA CHAM VUNG
+# =====================================
+
+def check_price_alert(live, results, state):
+
+    if not live["fresh"]:
+        print("Giá cũ hoặc thị trường đóng cửa: bỏ qua cảnh báo")
+        return
+
+    zones = get_price_zones(results)
+
+    if "1h" not in results:
+        return
+
+    h1 = results["1h"]["row"]
+
+    atr = float(h1["atr"])
+
+    if pd.isna(atr):
+        return
+
+    buffer = max(
+        MIN_BUFFER,
+        atr * ATR_FACTOR
     )
 
-    reports.append(
-        "⚠️ Giá hiện tại là dữ liệu tick gần nhất API cung cấp; "
-        "các chỉ báo được tính từ nến đã đóng.\n"
-        "Thời gian chạy GitHub Actions có thể bị trễ so với lịch.\n"
-        "Báo cáo phục vụ học tập và theo dõi thị trường, "
-        "không phải khuyến nghị giao dịch."
-    )
+    price = live["price"]
 
-    # Ghi thời gian ngay trước khi gửi
-    send_time = current_vn_time()
+    active = state["active_alerts"]
 
-    reports[0] += (
-        f"\nThời điểm chuẩn bị gửi Telegram: {send_time}"
-    )
+    triggered = []
 
-    message = "\n\n━━━━━━━━━━━━━━\n\n".join(
-        reports
-    )
+    # Kiểm tra từng vùng
+    for zone in zones:
 
-    telegram_send(message)
+        level = zone["price"]
+        distance = abs(price - level)
 
-    # Lưu trạng thái sau khi gửi thành công
-    state["last_reports"][symbol] = send_time
+        # Mã vùng cố định theo loại và khung
+        key = zone["key"]
 
-    for interval in TIMEFRAMES:
+        is_active = active.get(key, False)
 
-        key = f"{symbol}_{interval}"
+        # Đã cảnh báo trước đó:
+        # chỉ mở lại khi giá rời xa vùng
+        if is_active:
 
-        state["last_bars"][key] = (
-            results[interval][0]["openTime"].isoformat()
+            if distance > buffer * 3:
+                active[key] = False
+
+            continue
+
+        # Giá tiến vào vùng
+        if distance <= buffer:
+
+            triggered.append(zone)
+
+            active[key] = True
+
+    if not triggered:
+        return
+
+    lines = [
+        "🔔 CẢNH BÁO VÙNG GIÁ XAU/USD",
+        "",
+        f"Giá hiện tại: {price:,.2f}",
+        f"Thời gian giá: {format_time(live['time'])}",
+        f"Thời gian gửi: {time_text()}",
+        "",
+        "VÙNG GIÁ ĐƯỢC CHẠM:"
+    ]
+
+    for zone in triggered:
+
+        lines.append(
+            f"• {zone['label']}: {zone['price']:,.2f}"
         )
 
-    save_state(state)
+        lines.append(
+            f"  Khoảng cách: "
+            f"{abs(price - zone['price']):,.2f}"
+        )
 
-    print(
-        f"Đã gửi báo cáo thành công: {asset_name}"
+    lines.extend([
+        "",
+        f"Biên cảnh báo: ±{buffer:.2f}",
+        f"Xu hướng H1: {results['1h']['status']}",
+        f"Xu hướng H4: {results.get('4h', {}).get('status', 'Chưa có dữ liệu')}",
+        "",
+        "Trạng thái: CẦN THEO DÕI",
+        "Đây là cảnh báo vùng kỹ thuật, không phải lệnh giao dịch."
+    ])
+
+    telegram_send("\n".join(lines))
+
+
+# =====================================
+# TIN TUC THI TRUONG
+# =====================================
+
+def get_news():
+
+    try:
+        data = api_get(
+            "/news/market",
+            params={
+                "symbol": "XAUUSD",
+                "language": "en",
+                "country": "US",
+                "maxResults": 8
+            }
+        )
+
+        if isinstance(data, list):
+            return data
+
+        for key in ("items", "articles", "news", "data"):
+            if isinstance(data.get(key), list):
+                return data[key]
+
+    except Exception as exc:
+        print("Lỗi lấy tin tức:", exc)
+
+    return []
+
+
+def get_calendar():
+
+    try:
+        data = api_get(
+            "/calendar/upcoming",
+            params={
+                "countries": "US,EU,GB,JP",
+                "importance": "high",
+                "limit": 30
+            }
+        )
+
+        if isinstance(data, list):
+            return data
+
+        for key in ("items", "events", "data"):
+            if isinstance(data.get(key), list):
+                return data[key]
+
+    except Exception as exc:
+        print("Lỗi lịch kinh tế:", exc)
+
+    return []
+
+
+# =====================================
+# DINH DANG TIN TUC
+# =====================================
+
+def news_text(item):
+
+    title = (
+        item.get("title")
+        or item.get("headline")
+        or item.get("name")
+        or "Không có tiêu đề"
     )
 
-    return errors
+    publisher = (
+        item.get("publisher")
+        or item.get("source")
+        or "Nguồn chưa xác định"
+    )
+
+    published = (
+        item.get("publishedDate")
+        or item.get("publishedAt")
+        or item.get("date")
+        or ""
+    )
+
+    return (
+        f"• {title}\n"
+        f"  Nguồn: {publisher}"
+        + (f" | {published}" if published else "")
+    )
+
+
+def calendar_text(item):
+
+    name = (
+        item.get("name")
+        or item.get("title")
+        or item.get("event")
+        or "Sự kiện kinh tế"
+    )
+
+    country = (
+        item.get("countryCode")
+        or item.get("country")
+        or ""
+    )
+
+    event_time = (
+        item.get("time")
+        or item.get("date")
+        or item.get("timestamp")
+        or ""
+    )
+
+    importance = (
+        item.get("importance")
+        or "Cao"
+    )
+
+    return (
+        f"• {name} ({country})\n"
+        f"  Thời gian: {event_time}\n"
+        f"  Mức độ: {importance}"
+    )
+
+
+# =====================================
+# BAN TIN 06:00
+# =====================================
+
+def make_daily_report(live, results, errors):
+
+    now = now_vn()
+
+    lines = [
+        "🌍 BẢN TIN VÀNG THẾ GIỚI",
+        "XAU/USD",
+        f"Ngày: {now.strftime('%d/%m/%Y')}",
+        f"Thời điểm lập: {time_text()}",
+        "",
+        "1. GIÁ VÀNG",
+        f"Giá gần nhất: {live['price']:,.2f}",
+        f"Thời gian dữ liệu: {format_time(live['time'])}",
+        f"Tuổi dữ liệu: {live['age']} giây"
+        if live["age"] is not None
+        else "Tuổi dữ liệu: Không xác định",
+        f"Trạng thái: {'MỚI' if live['fresh'] else 'CẦN KIỂM TRA ĐỘ MỚI'}",
+        "",
+        "2. XU HƯỚNG KỸ THUẬT"
+    ]
+
+    for interval, name in TIMEFRAMES.items():
+
+        if interval in results:
+
+            item = results[interval]
+            row = item["row"]
+
+            lines.append(
+                f"{name}: {item['status']} | "
+                f"RSI {row['rsi']:.1f} | "
+                f"EMA20 {row['ema20']:,.2f}"
+            )
+
+    statuses = [
+        results[x]["status"]
+        for x in results
+    ]
+
+    up = statuses.count("TĂNG")
+    down = statuses.count("GIẢM")
+
+    if up > down:
+        daily_trend = "NGHIÊNG TĂNG"
+
+    elif down > up:
+        daily_trend = "NGHIÊNG GIẢM"
+
+    else:
+        daily_trend = "CHƯA RÕ XU HƯỚNG"
+
+    lines.extend([
+        "",
+        f"Đánh giá kỹ thuật: {daily_trend}",
+        "",
+        "3. TIN TỨC TÀI CHÍNH THẾ GIỚI"
+    ])
+
+    news = get_news()
+
+    if news:
+
+        for item in news[:6]:
+            lines.append(news_text(item))
+
+    else:
+        lines.append(
+            "Chưa lấy được tin tức mới từ nguồn dữ liệu."
+        )
+
+    lines.extend([
+        "",
+        "4. LỊCH KINH TẾ QUAN TRỌNG"
+    ])
+
+    calendar = get_calendar()
+
+    if calendar:
+
+        for item in calendar[:6]:
+            lines.append(calendar_text(item))
+
+    else:
+        lines.append(
+            "Chưa có dữ liệu lịch kinh tế phù hợp."
+        )
+
+    lines.extend([
+        "",
+        "5. VÙNG GIÁ KỸ THUẬT ĐÁNG CHÚ Ý"
+    ])
+
+    try:
+        zones = get_price_zones(results)
+
+        for zone in zones:
+            lines.append(
+                f"• {zone['label']}: {zone['price']:,.2f}"
+            )
+
+    except Exception as exc:
+        lines.append(f"Không tính được vùng giá: {exc}")
+
+    lines.extend([
+        "",
+        "LƯU Ý:",
+        "Tin tức và lịch kinh tế được tổng hợp từ nguồn API.",
+        "Chưa có dữ liệu DXY/lợi suất Mỹ thì không tự suy đoán.",
+        "Xu hướng là đánh giá tham khảo, không phải dự báo chắc chắn.",
+        "Không phải khuyến nghị mua bán."
+    ])
+
+    if errors:
+        lines.extend([
+            "",
+            "CẢNH BÁO DỮ LIỆU:",
+            *[f"• {e}" for e in errors]
+        ])
+
+    return "\n".join(lines)
+
+
+# =====================================
+# LICH BAN TIN
+# =====================================
+
+def should_send_daily(state):
+
+    now = now_vn()
+
+    event = os.getenv(
+        "GITHUB_EVENT_NAME",
+        ""
+    )
+
+    # Chỉ gửi trong lần chạy theo lịch,
+    # không gửi bản tin ngày khi bấm chạy thủ công.
+    if event != "schedule":
+        return False
+
+    # Cho phép đến trễ trong khoảng 06h-08h59
+    if not (6 <= now.hour <= 8):
+        return False
+
+    today = now.strftime("%Y-%m-%d")
+
+    return state["last_daily_date"] != today
 
 
 # =====================================
@@ -825,42 +866,58 @@ def process_asset(symbol, asset_name, state):
 
 def main():
 
-    print(
-        "BẮT ĐẦU KIỂM TRA: "
-        + current_vn_time()
-    )
+    print("Bắt đầu:", time_text())
 
     state = load_state()
 
-    all_errors = []
+    # Lấy giá
+    try:
+        live = get_live_price()
 
-    for symbol, asset_name in SYMBOLS.items():
+    except Exception as exc:
+        print("Không lấy được giá:", exc)
+        live = None
 
-        errors = process_asset(
-            symbol,
-            asset_name,
-            state
-        )
+    # Lấy phân tích kỹ thuật
+    results, errors = get_analysis()
 
-        all_errors.extend(errors)
+    # Cảnh báo khi giá chạm vùng
+    if live and live["fresh"]:
 
-    if all_errors:
+        try:
+            check_price_alert(
+                live,
+                results,
+                state
+            )
 
-        print("CẢNH BÁO: Có dữ liệu bị lỗi.")
+        except Exception as exc:
+            print("Lỗi cảnh báo vùng giá:", exc)
 
-        for error in all_errors:
-            print(error)
+    # Bản tin 06:00
+    if should_send_daily(state):
 
-    if len(all_errors) == len(SYMBOLS) * (
-        len(TIMEFRAMES) + 1
-    ):
-        raise RuntimeError(
-            "Không lấy được dữ liệu cho cả hai tài sản."
-        )
+        if live is None:
+            print("Không có giá, chưa gửi bản tin ngày.")
 
-    print(
-        "HOÀN TẤT KIỂM TRA XAUUSD VÀ BTCUSD."
-    )
+        else:
+            report = make_daily_report(
+                live,
+                results,
+                errors
+            )
+
+            telegram_send(report)
+
+            state["last_daily_date"] = (
+                now_vn().strftime("%Y-%m-%d")
+            )
+
+            print("Đã gửi bản tin 06:00")
+
+    save_state(state)
+
+    print("Hoàn tất:", time_text())
 
 
 if __name__ == "__main__":
