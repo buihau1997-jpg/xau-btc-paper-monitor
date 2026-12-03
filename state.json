@@ -20,5 +20,7 @@
     "BTCUSD": "30/11/2026 18:07:05 (VN)"
   },
   "last_daily_date": "2026-12-03",
-  "active_alerts": {}
+  "active_alerts": {
+    "RESISTANCE_1h": true
+  }
 }
