@@ -21,8 +21,8 @@
   },
   "last_daily_date": "2026-12-07",
   "active_alerts": {
-    "RESISTANCE_1h": false,
-    "RESISTANCE_4h": false,
+    "RESISTANCE_1h": true,
+    "RESISTANCE_4h": true,
     "SUPPORT_1h": false
   }
 }
