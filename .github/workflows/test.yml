@@ -3,12 +3,8 @@ name: XAU BTC Paper Monitor
 
 on:
   schedule:
-    # Kiểm tra mỗi 5 phút
     - cron: "*/5 * * * *"
-
-    # Bản tin 06:00 sáng giờ Việt Nam (23:00 UTC hôm trước)
     - cron: "0 23 * * *"
-
   workflow_dispatch:
 
 permissions:
@@ -43,8 +39,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           TZ: Asia/Ho_Chi_Minh
-        run: |
-          python bot.py
+        run: python bot.py
 
       - name: Save monitor state
         run: |
