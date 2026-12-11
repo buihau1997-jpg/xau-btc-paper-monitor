@@ -1,29 +1,30 @@
 
-name: XAU BTC Market Monitor
+name: XAU BTC Paper Monitor
 
 on:
-  workflow_dispatch:
-
   schedule:
-    # Kiểm tra giá mỗi 5 phút
+    # Kiểm tra mỗi 5 phút
     - cron: "*/5 * * * *"
 
-    # Bản tin đầu ngày: 06:00 Việt Nam
+    # Bản tin 06:00 sáng giờ Việt Nam (23:00 UTC hôm trước)
     - cron: "0 23 * * *"
+
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: market-monitor
+  group: xau-btc-paper-monitor
   cancel-in-progress: false
 
 jobs:
   monitor:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Python
@@ -31,19 +32,36 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install requirements
-        run: pip install -r requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-      - name: Run market monitor
+      - name: Run paper monitor
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python bot.py
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          TZ: Asia/Ho_Chi_Minh
+        run: |
+          python bot.py
 
-      - name: Save state
+      - name: Save monitor state
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state.json
-          git diff --cached --quiet || git commit -m "Update market monitor state"
-          git push
+
+          if [ -f state.json ]; then
+            git add state.json
+          fi
+
+          if [ -f observations.json ]; then
+            git add observations.json
+          fi
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update market monitor state"
+            git push
+          else
+            echo "No state changes to save."
+          fi
