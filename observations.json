@@ -1,0 +1,14 @@
+[
+  {
+    "time": "11/12/2026 10:08:30 (VN)",
+    "symbol": "BTCUSD",
+    "asset": "BITCOIN BTC/USD",
+    "observed_price": 46645.92,
+    "quote_time": "2026-12-11T03:08:27Z",
+    "zone": "HỖ TRỢ H1",
+    "reference_price": 46645.88,
+    "distance": 0.040000000000873115,
+    "h1_status": "GIẢM",
+    "h4_status": "GIẢM"
+  }
+]
