@@ -2,7 +2,7 @@
 import os
 import json
 from pathlib import Path
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import requests
@@ -14,8 +14,10 @@ import pandas as pd
 
 BASE = "https://biquote.io/api"
 
-SYMBOL = "XAUUSD"
-ASSET_NAME = "VÀNG XAU/USD"
+ASSETS = {
+    "XAUUSD": "VÀNG XAU/USD",
+    "BTCUSD": "BITCOIN BTC/USD"
+}
 
 TIMEFRAMES = {
     "5m": "M5",
@@ -34,15 +36,20 @@ LIMITS = {
 }
 
 VN = ZoneInfo("Asia/Ho_Chi_Minh")
+
 STATE_FILE = Path("state.json")
+OBSERVATION_FILE = Path("observations.json")
+
 TIMEOUT = 25
 
-# Vùng cảnh báo: 15% ATR H1, tối thiểu 1 USD
-MIN_BUFFER = 1.0
-ATR_FACTOR = 0.15
+# Khoảng cách cảnh báo quanh vùng tham chiếu
+ALERT_DISTANCE = 5.0
 
-# Dữ liệu giá quá 5 phút không dùng để cảnh báo
+# Rời vùng trên 15 USD thì cho phép cảnh báo lại
+RESET_DISTANCE = 15.0
+
 MAX_QUOTE_AGE = 300
+MAX_OBSERVATIONS = 500
 
 
 # =====================================
@@ -54,9 +61,7 @@ def now_vn():
 
 
 def time_text(dt=None):
-    if dt is None:
-        dt = now_vn()
-
+    dt = dt or now_vn()
     return dt.strftime("%d/%m/%Y %H:%M:%S") + " (VN)"
 
 
@@ -96,62 +101,70 @@ def format_time(value):
 # =====================================
 
 def api_get(path, params=None):
-    url = BASE + path
-
     response = requests.get(
-        url,
+        BASE + path,
         params=params,
         timeout=TIMEOUT
     )
 
     response.raise_for_status()
-
     return response.json()
 
 
 # =====================================
-# STATE
+# LUU TRANG THAI
 # =====================================
 
-def load_state():
-
-    default = {
-        "last_daily_date": "",
-        "active_alerts": {}
-    }
-
-    if not STATE_FILE.exists():
+def load_json(path, default):
+    if not path.exists():
         return default
 
     try:
-        state = json.loads(
-            STATE_FILE.read_text(encoding="utf-8")
+        return json.loads(
+            path.read_text(encoding="utf-8")
         )
-
-        state.setdefault("last_daily_date", "")
-        state.setdefault("active_alerts", {})
-
-        return state
-
     except Exception as exc:
-        print("Lỗi state:", exc)
+        print(f"Lỗi đọc {path}:", exc)
         return default
 
 
-def save_state(state):
-
-    temp = STATE_FILE.with_suffix(".tmp")
+def save_json(path, data):
+    temp = path.with_suffix(".tmp")
 
     temp.write_text(
         json.dumps(
-            state,
+            data,
             ensure_ascii=False,
             indent=2
         ),
         encoding="utf-8"
     )
 
-    temp.replace(STATE_FILE)
+    temp.replace(path)
+
+
+def load_state():
+    state = load_json(
+        STATE_FILE,
+        {
+            "last_daily_date": "",
+            "active_alerts": {}
+        }
+    )
+
+    state.setdefault("last_daily_date", "")
+    state.setdefault("active_alerts", {})
+
+    return state
+
+
+def load_observations():
+    data = load_json(OBSERVATION_FILE, [])
+
+    if not isinstance(data, list):
+        return []
+
+    return data
 
 
 # =====================================
@@ -159,7 +172,6 @@ def save_state(state):
 # =====================================
 
 def telegram_send(message):
-
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     chat_id = os.getenv("TELEGRAM_CHAT_ID")
 
@@ -190,13 +202,12 @@ def telegram_send(message):
 
 
 # =====================================
-# GIA VANG MOI NHAT
+# KIEM TRA DU LIEU GIA
 # =====================================
 
-def get_live_price():
-
+def get_live_price(symbol):
     tick = api_get(
-        f"/{SYMBOL}",
+        f"/{symbol}",
         params={"allowStale": "true"}
     )
 
@@ -206,10 +217,11 @@ def get_live_price():
     )
 
     if pd.isna(price):
-        raise RuntimeError("Không có giá vàng hợp lệ")
+        raise RuntimeError(
+            f"{symbol}: không có giá hợp lệ"
+        )
 
     quote_time = parse_time(tick.get("timestamp"))
-
     age = tick.get("quoteAgeSeconds")
 
     if age is None and quote_time:
@@ -227,11 +239,15 @@ def get_live_price():
     if isinstance(stale, str):
         stale = stale.lower() in ("true", "1", "yes")
 
+    market_state = str(
+        tick.get("marketState", "unknown")
+    ).lower()
+
     fresh = (
         not stale
         and age is not None
-        and age <= MAX_QUOTE_AGE
-        and str(tick.get("marketState", "")).lower() != "closed"
+        and 0 <= age <= MAX_QUOTE_AGE
+        and market_state != "closed"
     )
 
     return {
@@ -239,7 +255,7 @@ def get_live_price():
         "time": tick.get("timestamp"),
         "age": age,
         "fresh": fresh,
-        "market_state": tick.get("marketState", "unknown")
+        "market_state": market_state
     }
 
 
@@ -247,10 +263,18 @@ def get_live_price():
 # LAY NEN
 # =====================================
 
-def get_bars(interval, limit):
+def is_open_bar(value):
+    if isinstance(value, str):
+        return value.lower() in (
+            "true", "1", "yes"
+        )
 
+    return bool(value)
+
+
+def get_bars(symbol, interval, limit):
     data = api_get(
-        f"/{SYMBOL}/ohlc",
+        f"/{symbol}/ohlc",
         params={
             "interval": interval,
             "limit": limit
@@ -260,11 +284,15 @@ def get_bars(interval, limit):
     bars = data.get("bars", [])
 
     if not isinstance(bars, list):
-        raise RuntimeError("API không trả về danh sách nến")
+        raise RuntimeError(
+            f"{symbol}: dữ liệu nến không hợp lệ"
+        )
 
     closed = [
         bar for bar in bars
-        if not bar.get("isOpen", False)
+        if not is_open_bar(
+            bar.get("isOpen", False)
+        )
     ]
 
     df = pd.DataFrame(closed)
@@ -278,7 +306,9 @@ def get_bars(interval, limit):
     ]
 
     if not all(col in df.columns for col in required):
-        raise RuntimeError("Thiếu dữ liệu OHLC")
+        raise RuntimeError(
+            f"{symbol}: thiếu dữ liệu OHLC"
+        )
 
     df["openTime"] = pd.to_datetime(
         df["openTime"],
@@ -302,18 +332,18 @@ def get_bars(interval, limit):
 
     if len(df) < 60:
         raise RuntimeError(
-            f"Không đủ nến {interval}: {len(df)}"
+            f"{symbol} {interval}: "
+            f"không đủ nến ({len(df)})"
         )
 
     return df
 
 
 # =====================================
-# CHI BAO
+# CHI BAO KY THUAT
 # =====================================
 
 def add_indicators(df):
-
     d = df.copy()
     close = d["close"]
 
@@ -344,7 +374,9 @@ def add_indicators(df):
         min_periods=14
     ).mean()
 
-    rs = avg_gain / avg_loss.replace(0, float("nan"))
+    rs = avg_gain / avg_loss.replace(
+        0, float("nan")
+    )
 
     d["rsi"] = (
         100 - 100 / (1 + rs)
@@ -387,12 +419,7 @@ def add_indicators(df):
     return d
 
 
-# =====================================
-# XU HUONG
-# =====================================
-
 def classify(row):
-
     up = (
         row["ema20"] > row["ema50"]
         and row["close"] > row["ema20"]
@@ -416,26 +443,29 @@ def classify(row):
     return "TRUNG LẬP"
 
 
-def get_analysis():
+# =====================================
+# PHAN TICH TUNG TAI SAN
+# =====================================
 
+def get_analysis(symbol):
     results = {}
     errors = []
 
     for interval, name in TIMEFRAMES.items():
-
         try:
             df = get_bars(
+                symbol,
                 interval,
                 LIMITS[interval]
             )
 
             df = add_indicators(df)
-
             row = df.iloc[-1]
 
             results[interval] = {
                 "name": name,
                 "row": row,
+                "df": df,
                 "status": classify(row)
             }
 
@@ -448,25 +478,17 @@ def get_analysis():
 
 
 # =====================================
-# VUNG HO TRO / KHANG CU
+# VUNG GIA THAM CHIEU
 # =====================================
 
 def get_price_zones(results):
-
     zones = []
 
     for interval in ("1h", "4h"):
-
         if interval not in results:
             continue
 
-        df = get_bars(
-            interval,
-            LIMITS[interval]
-        )
-
-        # 20 nến đã đóng gần nhất
-        recent = df.tail(20)
+        recent = results[interval]["df"].tail(20)
 
         support = float(recent["low"].min())
         resistance = float(recent["high"].max())
@@ -474,123 +496,154 @@ def get_price_zones(results):
         zones.append({
             "key": f"SUPPORT_{interval}",
             "label": f"HỖ TRỢ {TIMEFRAMES[interval]}",
-            "price": support,
-            "type": "HỖ TRỢ"
+            "price": support
         })
 
         zones.append({
             "key": f"RESISTANCE_{interval}",
             "label": f"KHÁNG CỰ {TIMEFRAMES[interval]}",
-            "price": resistance,
-            "type": "KHÁNG CỰ"
+            "price": resistance
         })
 
     return zones
 
 
 # =====================================
-# CANH BAO KHI GIA CHAM VUNG
+# NHAT KY QUAN SAT
 # =====================================
 
-def check_price_alert(live, results, state):
+def record_observation(
+    observations,
+    symbol,
+    live,
+    zone,
+    results
+):
+    observations.append({
+        "time": time_text(),
+        "symbol": symbol,
+        "asset": ASSETS[symbol],
+        "observed_price": live["price"],
+        "quote_time": live["time"],
+        "zone": zone["label"],
+        "reference_price": zone["price"],
+        "distance": abs(
+            live["price"] - zone["price"]
+        ),
+        "h1_status": results.get(
+            "1h", {}
+        ).get("status", "N/A"),
+        "h4_status": results.get(
+            "4h", {}
+        ).get("status", "N/A")
+    })
 
+    del observations[:-MAX_OBSERVATIONS]
+
+
+# =====================================
+# CANH BAO VUNG GIA
+# =====================================
+
+def check_price_alert(
+    symbol,
+    live,
+    results,
+    state,
+    observations
+):
     if not live["fresh"]:
-        print("Giá cũ hoặc thị trường đóng cửa: bỏ qua cảnh báo")
+        print(
+            symbol,
+            "giá cũ hoặc thị trường đóng cửa"
+        )
         return
 
     zones = get_price_zones(results)
 
-    if "1h" not in results:
+    if not zones:
+        print(symbol, "chưa có vùng tham chiếu")
         return
-
-    h1 = results["1h"]["row"]
-
-    atr = float(h1["atr"])
-
-    if pd.isna(atr):
-        return
-
-    buffer = max(
-        MIN_BUFFER,
-        atr * ATR_FACTOR
-    )
-
-    price = live["price"]
 
     active = state["active_alerts"]
+    price = live["price"]
 
     triggered = []
 
-    # Kiểm tra từng vùng
     for zone in zones:
+        key = f"{symbol}_{zone['key']}"
 
-        level = zone["price"]
-        distance = abs(price - level)
+        distance = abs(
+            price - zone["price"]
+        )
 
-        # Mã vùng cố định theo loại và khung
-        key = zone["key"]
-
-        is_active = active.get(key, False)
-
-        # Đã cảnh báo trước đó:
-        # chỉ mở lại khi giá rời xa vùng
-        if is_active:
-
-            if distance > buffer * 3:
+        if active.get(key, False):
+            if distance > RESET_DISTANCE:
                 active[key] = False
 
             continue
 
-        # Giá tiến vào vùng
-        if distance <= buffer:
-
+        if distance <= ALERT_DISTANCE:
             triggered.append(zone)
-
-            active[key] = True
 
     if not triggered:
         return
 
     lines = [
-        "🔔 CẢNH BÁO VÙNG GIÁ XAU/USD",
+        f"🔔 CẢNH BÁO VÙNG GIÁ {symbol}",
+        ASSETS[symbol],
         "",
-        f"Giá hiện tại: {price:,.2f}",
+        f"Giá quan sát: {price:,.2f} USD",
         f"Thời gian giá: {format_time(live['time'])}",
-        f"Thời gian gửi: {time_text()}",
+        f"Thời gian nhận: {time_text()}",
         "",
-        "VÙNG GIÁ ĐƯỢC CHẠM:"
+        "CÁC VÙNG ĐANG ĐƯỢC THEO DÕI:"
     ]
 
     for zone in triggered:
-
-        lines.append(
-            f"• {zone['label']}: {zone['price']:,.2f}"
+        distance = abs(
+            price - zone["price"]
         )
 
-        lines.append(
-            f"  Khoảng cách: "
-            f"{abs(price - zone['price']):,.2f}"
-        )
+        lines.extend([
+            f"• {zone['label']}: "
+            f"{zone['price']:,.2f}",
+            f"  Cách vùng: {distance:,.2f} USD"
+        ])
 
     lines.extend([
         "",
-        f"Biên cảnh báo: ±{buffer:.2f}",
-        f"Xu hướng H1: {results['1h']['status']}",
-        f"Xu hướng H4: {results.get('4h', {}).get('status', 'Chưa có dữ liệu')}",
+        f"Ngưỡng cảnh báo: ±{ALERT_DISTANCE:.2f} USD",
+        f"Xu hướng H1: {results.get('1h', {}).get('status', 'N/A')}",
+        f"Xu hướng H4: {results.get('4h', {}).get('status', 'N/A')}",
         "",
-        "Trạng thái: CẦN THEO DÕI",
-        "Đây là cảnh báo vùng kỹ thuật, không phải lệnh giao dịch."
+        "Đây là cảnh báo quan sát vùng giá,",
+        "không phải khuyến nghị giao dịch."
     ])
 
+    # Chỉ đánh dấu đã cảnh báo sau khi Telegram gửi thành công
     telegram_send("\n".join(lines))
+
+    for zone in triggered:
+        key = f"{symbol}_{zone['key']}"
+        active[key] = True
+
+        record_observation(
+            observations,
+            symbol,
+            live,
+            zone,
+            results
+        )
+
+    print(symbol, "đã gửi cảnh báo Telegram")
 
 
 # =====================================
-# TIN TUC THI TRUONG
+# TIN TUC VA LICH KINH TE
 # =====================================
 
 def get_news():
-
     try:
         data = api_get(
             "/news/market",
@@ -610,13 +663,12 @@ def get_news():
                 return data[key]
 
     except Exception as exc:
-        print("Lỗi lấy tin tức:", exc)
+        print("Lỗi tin tức:", exc)
 
     return []
 
 
 def get_calendar():
-
     try:
         data = api_get(
             "/calendar/upcoming",
@@ -640,12 +692,7 @@ def get_calendar():
     return []
 
 
-# =====================================
-# DINH DANG TIN TUC
-# =====================================
-
 def news_text(item):
-
     title = (
         item.get("title")
         or item.get("headline")
@@ -659,22 +706,10 @@ def news_text(item):
         or "Nguồn chưa xác định"
     )
 
-    published = (
-        item.get("publishedDate")
-        or item.get("publishedAt")
-        or item.get("date")
-        or ""
-    )
-
-    return (
-        f"• {title}\n"
-        f"  Nguồn: {publisher}"
-        + (f" | {published}" if published else "")
-    )
+    return f"• {title} | {publisher}"
 
 
 def calendar_text(item):
-
     name = (
         item.get("name")
         or item.get("title")
@@ -695,15 +730,46 @@ def calendar_text(item):
         or ""
     )
 
-    importance = (
-        item.get("importance")
-        or "Cao"
-    )
-
     return (
         f"• {name} ({country})\n"
-        f"  Thời gian: {event_time}\n"
-        f"  Mức độ: {importance}"
+        f"  Thời gian: {event_time}"
+    )
+
+
+# =====================================
+# TOM TAT NHAT KY
+# =====================================
+
+def observation_summary(observations):
+    today = now_vn().date()
+
+    counts = {
+        "XAUUSD": 0,
+        "BTCUSD": 0
+    }
+
+    for item in observations:
+        dt = parse_time(
+            item.get("time")
+        )
+
+        # time_text lưu giờ VN, nên đọc trực tiếp theo ngày
+        try:
+            date_part = item["time"][:10]
+            item_date = datetime.strptime(
+                date_part,
+                "%d/%m/%Y"
+            ).date()
+
+            if item_date == today:
+                counts[item["symbol"]] += 1
+
+        except Exception:
+            continue
+
+    return (
+        f"XAU/USD: {counts['XAUUSD']} lần ghi nhận\n"
+        f"BTC/USD: {counts['BTCUSD']} lần ghi nhận"
     )
 
 
@@ -711,124 +777,114 @@ def calendar_text(item):
 # BAN TIN 06:00
 # =====================================
 
-def make_daily_report(live, results, errors):
-
+def make_daily_report(
+    market_data,
+    errors,
+    observations
+):
     now = now_vn()
 
     lines = [
-        "🌍 BẢN TIN VÀNG THẾ GIỚI",
-        "XAU/USD",
+        "🌍 BẢN TIN THỊ TRƯỜNG",
         f"Ngày: {now.strftime('%d/%m/%Y')}",
         f"Thời điểm lập: {time_text()}",
-        "",
-        "1. GIÁ VÀNG",
-        f"Giá gần nhất: {live['price']:,.2f}",
-        f"Thời gian dữ liệu: {format_time(live['time'])}",
-        f"Tuổi dữ liệu: {live['age']} giây"
-        if live["age"] is not None
-        else "Tuổi dữ liệu: Không xác định",
-        f"Trạng thái: {'MỚI' if live['fresh'] else 'CẦN KIỂM TRA ĐỘ MỚI'}",
-        "",
-        "2. XU HƯỚNG KỸ THUẬT"
+        ""
     ]
 
-    for interval, name in TIMEFRAMES.items():
+    for symbol, asset in ASSETS.items():
+        item = market_data.get(symbol)
 
-        if interval in results:
+        lines.extend([
+            "━━━━━━━━━━━━━━",
+            asset
+        ])
 
-            item = results[interval]
-            row = item["row"]
+        if not item:
+            lines.append("Không lấy được dữ liệu giá.")
+            continue
+
+        live = item["live"]
+        results = item["results"]
+
+        lines.extend([
+            f"Giá gần nhất: {live['price']:,.2f} USD",
+            f"Thời gian dữ liệu: {format_time(live['time'])}",
+            f"Trạng thái dữ liệu: "
+            f"{'MỚI' if live['fresh'] else 'CẦN KIỂM TRA'}",
+            "",
+            "Xu hướng kỹ thuật:"
+        ])
+
+        for interval, name in TIMEFRAMES.items():
+            if interval not in results:
+                continue
+
+            row = results[interval]["row"]
 
             lines.append(
-                f"{name}: {item['status']} | "
+                f"{name}: {results[interval]['status']} | "
                 f"RSI {row['rsi']:.1f} | "
                 f"EMA20 {row['ema20']:,.2f}"
             )
 
-    statuses = [
-        results[x]["status"]
-        for x in results
-    ]
+        lines.append("")
 
-    up = statuses.count("TĂNG")
-    down = statuses.count("GIẢM")
+        try:
+            for zone in get_price_zones(results):
+                lines.append(
+                    f"{zone['label']}: "
+                    f"{zone['price']:,.2f}"
+                )
+        except Exception as exc:
+            lines.append(f"Lỗi vùng giá: {exc}")
 
-    if up > down:
-        daily_trend = "NGHIÊNG TĂNG"
+        if item["errors"]:
+            lines.append("Lỗi dữ liệu:")
+            lines.extend(item["errors"])
 
-    elif down > up:
-        daily_trend = "NGHIÊNG GIẢM"
-
-    else:
-        daily_trend = "CHƯA RÕ XU HƯỚNG"
+        lines.append("")
 
     lines.extend([
-        "",
-        f"Đánh giá kỹ thuật: {daily_trend}",
-        "",
-        "3. TIN TỨC TÀI CHÍNH THẾ GIỚI"
+        "━━━━━━━━━━━━━━",
+        "TIN TỨC KINH TẾ THẾ GIỚI"
     ])
 
     news = get_news()
 
     if news:
-
         for item in news[:6]:
             lines.append(news_text(item))
-
     else:
-        lines.append(
-            "Chưa lấy được tin tức mới từ nguồn dữ liệu."
-        )
+        lines.append("Chưa có dữ liệu tin tức.")
 
     lines.extend([
         "",
-        "4. LỊCH KINH TẾ QUAN TRỌNG"
+        "LỊCH KINH TẾ QUAN TRỌNG"
     ])
 
     calendar = get_calendar()
 
     if calendar:
-
         for item in calendar[:6]:
             lines.append(calendar_text(item))
-
     else:
-        lines.append(
-            "Chưa có dữ liệu lịch kinh tế phù hợp."
-        )
+        lines.append("Chưa có dữ liệu lịch kinh tế.")
 
     lines.extend([
         "",
-        "5. VÙNG GIÁ KỸ THUẬT ĐÁNG CHÚ Ý"
-    ])
-
-    try:
-        zones = get_price_zones(results)
-
-        for zone in zones:
-            lines.append(
-                f"• {zone['label']}: {zone['price']:,.2f}"
-            )
-
-    except Exception as exc:
-        lines.append(f"Không tính được vùng giá: {exc}")
-
-    lines.extend([
+        "NHẬT KÝ QUAN SÁT HÔM NAY",
+        observation_summary(observations),
         "",
-        "LƯU Ý:",
-        "Tin tức và lịch kinh tế được tổng hợp từ nguồn API.",
-        "Chưa có dữ liệu DXY/lợi suất Mỹ thì không tự suy đoán.",
-        "Xu hướng là đánh giá tham khảo, không phải dự báo chắc chắn.",
-        "Không phải khuyến nghị mua bán."
+        "Lưu ý: Đây là dữ liệu quan sát kỹ thuật,",
+        "không phải dự báo chắc chắn hoặc khuyến nghị giao dịch."
     ])
 
     if errors:
         lines.extend([
             "",
-            "CẢNH BÁO DỮ LIỆU:",
-            *[f"• {e}" for e in errors]
+            "LỖI HỆ THỐNG:"
         ])
+        lines.extend(errors)
 
     return "\n".join(lines)
 
@@ -838,21 +894,13 @@ def make_daily_report(live, results, errors):
 # =====================================
 
 def should_send_daily(state):
+    if os.getenv("GITHUB_EVENT_NAME", "") != "schedule":
+        return False
 
     now = now_vn()
 
-    event = os.getenv(
-        "GITHUB_EVENT_NAME",
-        ""
-    )
-
-    # Chỉ gửi trong lần chạy theo lịch,
-    # không gửi bản tin ngày khi bấm chạy thủ công.
-    if event != "schedule":
-        return False
-
-    # Cho phép đến trễ trong khoảng 06h-08h59
-    if not (6 <= now.hour <= 8):
+    # Gửi trong lần chạy theo lịch đầu tiên từ 06:00 trở đi
+    if now.hour < 6:
         return False
 
     today = now.strftime("%Y-%m-%d")
@@ -865,46 +913,64 @@ def should_send_daily(state):
 # =====================================
 
 def main():
-
     print("Bắt đầu:", time_text())
 
     state = load_state()
+    observations = load_observations()
 
-    # Lấy giá
-    try:
-        live = get_live_price()
+    market_data = {}
+    all_errors = []
 
-    except Exception as exc:
-        print("Không lấy được giá:", exc)
-        live = None
-
-    # Lấy phân tích kỹ thuật
-    results, errors = get_analysis()
-
-    # Cảnh báo khi giá chạm vùng
-    if live and live["fresh"]:
+    # Theo dõi cả hai tài sản
+    for symbol in ASSETS:
+        print("Đang kiểm tra:", symbol)
 
         try:
-            check_price_alert(
-                live,
-                results,
-                state
+            live = get_live_price(symbol)
+        except Exception as exc:
+            print("Lỗi giá", symbol, exc)
+            all_errors.append(f"{symbol} giá: {exc}")
+            continue
+
+        results, errors = get_analysis(symbol)
+
+        for error in errors:
+            all_errors.append(
+                f"{symbol} - {error}"
             )
 
-        except Exception as exc:
-            print("Lỗi cảnh báo vùng giá:", exc)
+        market_data[symbol] = {
+            "live": live,
+            "results": results,
+            "errors": errors
+        }
 
-    # Bản tin 06:00
+        if live["fresh"]:
+            try:
+                check_price_alert(
+                    symbol,
+                    live,
+                    results,
+                    state,
+                    observations
+                )
+            except Exception as exc:
+                print(
+                    "Lỗi cảnh báo",
+                    symbol,
+                    exc
+                )
+                all_errors.append(
+                    f"{symbol} cảnh báo: {exc}"
+                )
+
+    # Bản tin ngày
     if should_send_daily(state):
-
-        if live is None:
-            print("Không có giá, chưa gửi bản tin ngày.")
-
-        else:
+        if market_data:
             report = make_daily_report(
-                live,
-                results,
-                errors
+                market_data,
+                all_errors,
+                observations
             )
 
             telegram_send(report)
@@ -913,12 +979,20 @@ def main():
                 now_vn().strftime("%Y-%m-%d")
             )
 
-            print("Đã gửi bản tin 06:00")
+            print("Đã gửi bản tin ngày.")
 
-    save_state(state)
+        else:
+            print("Không có dữ liệu, chưa gửi bản tin.")
+
+    save_json(STATE_FILE, state)
+    save_json(OBSERVATION_FILE, observations)
 
     print("Hoàn tất:", time_text())
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        print("LỖI CHƯƠNG TRÌNH:", exc)
+        raise
