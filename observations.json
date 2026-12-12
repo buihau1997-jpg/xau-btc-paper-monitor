@@ -10,5 +10,17 @@
     "distance": 0.040000000000873115,
     "h1_status": "GIẢM",
     "h4_status": "GIẢM"
+  },
+  {
+    "time": "12/12/2026 08:23:01 (VN)",
+    "symbol": "BTCUSD",
+    "asset": "BITCOIN BTC/USD",
+    "observed_price": 47336.78,
+    "quote_time": "2026-12-12T01:22:56Z",
+    "zone": "KHÁNG CỰ H1",
+    "reference_price": 47334.35,
+    "distance": 2.430000000000291,
+    "h1_status": "TRUNG LẬP",
+    "h4_status": "GIẢM"
   }
 ]
