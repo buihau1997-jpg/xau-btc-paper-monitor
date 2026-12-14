@@ -29,6 +29,6 @@
     "BTCUSD_SUPPORT_1h": false,
     "XAUUSD_SUPPORT_4h": false,
     "BTCUSD_RESISTANCE_1h": false,
-    "XAUUSD_RESISTANCE_1h": true
+    "XAUUSD_RESISTANCE_1h": false
   }
 }
