@@ -3,8 +3,12 @@ name: XAU BTC Paper Monitor
 
 on:
   schedule:
+    # GitHub Actions kiểm tra theo lịch mỗi 5 phút
     - cron: "*/5 * * * *"
+
+    # Bản tin 06:00 giờ Việt Nam (23:00 UTC)
     - cron: "0 23 * * *"
+
   workflow_dispatch:
 
 permissions:
@@ -33,13 +37,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run paper monitor
+      - name: Run XAU BTC Paper Monitor
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           TZ: Asia/Ho_Chi_Minh
-        run: python bot.py
+        run: |
+          python bot.py
 
       - name: Save monitor state
         run: |
@@ -55,8 +60,8 @@ jobs:
           fi
 
           if ! git diff --cached --quiet; then
-            git commit -m "Update market monitor state"
+            git commit -m "Update XAU BTC monitor state"
             git push
           else
-            echo "No state changes to save."
+            echo "No state changes."
           fi
