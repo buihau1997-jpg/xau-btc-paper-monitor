@@ -174,5 +174,21 @@
     "H1_status": "GIẢM",
     "H4_status": "GIẢM",
     "D1_status": "TRUNG LẬP"
+  },
+  {
+    "time": "17/12/2026 04:18:55 (VN)",
+    "symbol": "XAUUSD",
+    "asset": "VÀNG XAU/USD",
+    "observed_price": 3657.935,
+    "quote_time": "2026-12-16T21:18:49Z",
+    "zone": "KHÁNG CỰ M30",
+    "reference_price": 3665.304,
+    "distance": 7.369000000000142,
+    "alert_type": "NEAR",
+    "M5_status": "TĂNG",
+    "M30_status": "TRUNG LẬP",
+    "H1_status": "TRUNG LẬP",
+    "H4_status": "GIẢM",
+    "D1_status": "TRUNG LẬP"
   }
 ]

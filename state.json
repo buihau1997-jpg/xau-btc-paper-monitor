@@ -33,7 +33,8 @@
     "XAUUSD_SUPPORT_5m": false,
     "XAUUSD_SUPPORT_30m": false,
     "XAUUSD_RESISTANCE_5m": true,
-    "BTCUSD_RESISTANCE_5m": false
+    "BTCUSD_RESISTANCE_5m": false,
+    "XAUUSD_RESISTANCE_30m": true
   },
   "alert_events": {
     "BTCUSD_SUPPORT_5m_rejection": "2026-12-16T15:15:00+00:00",
