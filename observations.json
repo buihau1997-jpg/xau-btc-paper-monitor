@@ -2046,5 +2046,21 @@
     "H1_status": "GIẢM",
     "H4_status": "GIẢM",
     "D1_status": "TRUNG LẬP"
+  },
+  {
+    "time": "21/12/2026 23:52:54 (VN)",
+    "symbol": "BTCUSD",
+    "asset": "BITCOIN BTC/USD",
+    "observed_price": 45333.28,
+    "quote_time": "2026-12-21T16:52:44Z",
+    "zone": "KHÁNG CỰ M5",
+    "reference_price": 45266.75,
+    "distance": 66.52999999999884,
+    "alert_type": "BREAKOUT",
+    "M5_status": "TĂNG",
+    "M30_status": "TRUNG LẬP",
+    "H1_status": "GIẢM",
+    "H4_status": "GIẢM",
+    "D1_status": "TRUNG LẬP"
   }
 ]
