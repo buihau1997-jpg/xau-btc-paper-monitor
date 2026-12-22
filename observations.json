@@ -2222,5 +2222,21 @@
     "H1_status": "TRUNG LẬP",
     "H4_status": "GIẢM",
     "D1_status": "TRUNG LẬP"
+  },
+  {
+    "time": "22/12/2026 10:57:13 (VN)",
+    "symbol": "BTCUSD",
+    "asset": "BITCOIN BTC/USD",
+    "observed_price": 45764.2,
+    "quote_time": "2026-12-22T03:57:09Z",
+    "zone": "KHÁNG CỰ M5",
+    "reference_price": 45788.72,
+    "distance": 24.520000000004075,
+    "alert_type": "REJECTION",
+    "M5_status": "TĂNG",
+    "M30_status": "TRUNG LẬP",
+    "H1_status": "TRUNG LẬP",
+    "H4_status": "GIẢM",
+    "D1_status": "TRUNG LẬP"
   }
 ]
