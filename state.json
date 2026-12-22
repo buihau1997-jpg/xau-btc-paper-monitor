@@ -19,7 +19,7 @@
     "XAUUSD": "30/11/2026 18:07:00 (VN)",
     "BTCUSD": "30/11/2026 18:07:05 (VN)"
   },
-  "last_daily_date": "2026-12-22",
+  "last_daily_date": "2026-12-23",
   "active_alerts": {
     "RESISTANCE_1h": false,
     "RESISTANCE_4h": false,
@@ -55,7 +55,7 @@
     "XAUUSD_SUPPORT_30m_rejection": "2026-12-22T13:00:00+00:00",
     "BTCUSD_SUPPORT_30m_rejection": "2026-12-21T14:30:00+00:00",
     "XAUUSD_SUPPORT_1h_rejection": "2026-12-22T13:00:00+00:00",
-    "XAUUSD_RESISTANCE_5m_breakout": "2026-12-21T23:15:00+00:00",
+    "XAUUSD_RESISTANCE_5m_breakout": "2026-12-22T23:10:00+00:00",
     "BTCUSD_RESISTANCE_5m_rejection": "2026-12-22T21:55:00+00:00",
     "XAUUSD_SUPPORT_4h_rejection": "2026-12-22T12:00:00+00:00",
     "XAUUSD_RESISTANCE_30m_breakout": "2026-12-20T23:30:00+00:00",
@@ -64,7 +64,7 @@
     "XAUUSD_RESISTANCE_5m_rejection": "2026-12-22T21:00:00+00:00",
     "XAUUSD_RESISTANCE_30m_rejection": "2026-12-22T14:30:00+00:00",
     "XAUUSD_RESISTANCE_1h_rejection": "2026-12-21T01:00:00+00:00",
-    "BTCUSD_RESISTANCE_1h_breakout": "2026-12-22T21:00:00+00:00",
+    "BTCUSD_RESISTANCE_1h_breakout": "2026-12-22T22:00:00+00:00",
     "BTCUSD_RESISTANCE_30m_rejection": "2026-12-22T04:00:00+00:00",
     "XAUUSD_RESISTANCE_1h_breakout": "2026-12-21T00:00:00+00:00",
     "BTCUSD_RESISTANCE_5m_breakout": "2026-12-22T21:00:00+00:00",
