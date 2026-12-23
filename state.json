@@ -31,7 +31,7 @@
     "BTCUSD_RESISTANCE_1h": false,
     "XAUUSD_RESISTANCE_1h": false,
     "XAUUSD_SUPPORT_5m": true,
-    "XAUUSD_SUPPORT_30m": false,
+    "XAUUSD_SUPPORT_30m": true,
     "XAUUSD_RESISTANCE_5m": true,
     "BTCUSD_RESISTANCE_5m": false,
     "XAUUSD_RESISTANCE_30m": true,
