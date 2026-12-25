@@ -38,7 +38,7 @@
     "BTCUSD_SUPPORT_5m": false,
     "BTCUSD_SUPPORT_30m": false,
     "BTCUSD_RESISTANCE_4h": false,
-    "BTCUSD_RESISTANCE_30m": true
+    "BTCUSD_RESISTANCE_30m": false
   },
   "alert_events": {
     "BTCUSD_SUPPORT_5m_rejection": "2026-12-24T18:05:00+00:00",
