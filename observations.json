@@ -3854,5 +3854,37 @@
     "H1_status": "TRUNG LẬP",
     "H4_status": "TĂNG",
     "D1_status": "TRUNG LẬP"
+  },
+  {
+    "time": "25/12/2026 13:05:21 (VN)",
+    "symbol": "BTCUSD",
+    "asset": "BITCOIN BTC/USD",
+    "observed_price": 49743.36,
+    "quote_time": "2026-12-25T06:05:17Z",
+    "zone": "KHÁNG CỰ M30",
+    "reference_price": 49746.69,
+    "distance": 3.3300000000017462,
+    "alert_type": "NEAR",
+    "M5_status": "TĂNG",
+    "M30_status": "TĂNG",
+    "H1_status": "TRUNG LẬP",
+    "H4_status": "TĂNG",
+    "D1_status": "TRUNG LẬP"
+  },
+  {
+    "time": "25/12/2026 13:05:21 (VN)",
+    "symbol": "BTCUSD",
+    "asset": "BITCOIN BTC/USD",
+    "observed_price": 49743.36,
+    "quote_time": "2026-12-25T06:05:17Z",
+    "zone": "KHÁNG CỰ M30",
+    "reference_price": 49746.69,
+    "distance": 3.3300000000017462,
+    "alert_type": "REJECTION",
+    "M5_status": "TĂNG",
+    "M30_status": "TĂNG",
+    "H1_status": "TRUNG LẬP",
+    "H4_status": "TĂNG",
+    "D1_status": "TRUNG LẬP"
   }
 ]
