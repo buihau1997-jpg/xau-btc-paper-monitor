@@ -5358,5 +5358,37 @@
     "H1_status": "GIẢM",
     "H4_status": "TRUNG LẬP",
     "D1_status": "TRUNG LẬP"
+  },
+  {
+    "time": "29/12/2026 21:21:00 (VN)",
+    "symbol": "BTCUSD",
+    "asset": "BITCOIN BTC/USD",
+    "observed_price": 48209.93,
+    "quote_time": "2026-12-29T14:20:53Z",
+    "zone": "HỖ TRỢ M30",
+    "reference_price": 48112.14,
+    "distance": 97.79000000000087,
+    "alert_type": "REJECTION",
+    "M5_status": "TRUNG LẬP",
+    "M30_status": "GIẢM",
+    "H1_status": "GIẢM",
+    "H4_status": "TRUNG LẬP",
+    "D1_status": "TRUNG LẬP"
+  },
+  {
+    "time": "29/12/2026 21:21:00 (VN)",
+    "symbol": "BTCUSD",
+    "asset": "BITCOIN BTC/USD",
+    "observed_price": 48209.93,
+    "quote_time": "2026-12-29T14:20:53Z",
+    "zone": "HỖ TRỢ H1",
+    "reference_price": 48112.14,
+    "distance": 97.79000000000087,
+    "alert_type": "REJECTION",
+    "M5_status": "TRUNG LẬP",
+    "M30_status": "GIẢM",
+    "H1_status": "GIẢM",
+    "H4_status": "TRUNG LẬP",
+    "D1_status": "TRUNG LẬP"
   }
 ]
