@@ -5470,5 +5470,37 @@
     "H1_status": "GIẢM",
     "H4_status": "TRUNG LẬP",
     "D1_status": "GIẢM"
+  },
+  {
+    "time": "30/12/2026 00:30:28 (VN)",
+    "symbol": "XAUUSD",
+    "asset": "VÀNG XAU/USD",
+    "observed_price": 3555.243,
+    "quote_time": "2026-12-29T17:30:08Z",
+    "zone": "HỖ TRỢ H1",
+    "reference_price": 3559.017,
+    "distance": 3.7739999999998872,
+    "alert_type": "NEAR",
+    "M5_status": "TRUNG LẬP",
+    "M30_status": "GIẢM",
+    "H1_status": "GIẢM",
+    "H4_status": "GIẢM",
+    "D1_status": "GIẢM"
+  },
+  {
+    "time": "30/12/2026 00:30:28 (VN)",
+    "symbol": "XAUUSD",
+    "asset": "VÀNG XAU/USD",
+    "observed_price": 3555.243,
+    "quote_time": "2026-12-29T17:30:08Z",
+    "zone": "HỖ TRỢ H1",
+    "reference_price": 3559.017,
+    "distance": 3.7739999999998872,
+    "alert_type": "BREAKOUT",
+    "M5_status": "TRUNG LẬP",
+    "M30_status": "GIẢM",
+    "H1_status": "GIẢM",
+    "H4_status": "GIẢM",
+    "D1_status": "GIẢM"
   }
 ]
