@@ -5326,5 +5326,37 @@
     "H1_status": "GIẢM",
     "H4_status": "TRUNG LẬP",
     "D1_status": "TRUNG LẬP"
+  },
+  {
+    "time": "29/12/2026 19:21:08 (VN)",
+    "symbol": "XAUUSD",
+    "asset": "VÀNG XAU/USD",
+    "observed_price": 3590.24,
+    "quote_time": "2026-12-29T12:20:56Z",
+    "zone": "KHÁNG CỰ M5",
+    "reference_price": 3596.495,
+    "distance": 6.255000000000109,
+    "alert_type": "NEAR",
+    "M5_status": "TRUNG LẬP",
+    "M30_status": "GIẢM",
+    "H1_status": "GIẢM",
+    "H4_status": "TRUNG LẬP",
+    "D1_status": "GIẢM"
+  },
+  {
+    "time": "29/12/2026 19:21:15 (VN)",
+    "symbol": "BTCUSD",
+    "asset": "BITCOIN BTC/USD",
+    "observed_price": 48283.52,
+    "quote_time": "2026-12-29T12:21:09Z",
+    "zone": "HỖ TRỢ H1",
+    "reference_price": 48162.59,
+    "distance": 120.93000000000029,
+    "alert_type": "REJECTION",
+    "M5_status": "TRUNG LẬP",
+    "M30_status": "GIẢM",
+    "H1_status": "GIẢM",
+    "H4_status": "TRUNG LẬP",
+    "D1_status": "TRUNG LẬP"
   }
 ]
